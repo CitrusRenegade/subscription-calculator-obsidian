@@ -8,12 +8,15 @@
 // the disabled/closed modal boundary: freezing a focused input moves focus, and a
 // successful save closes the dialog.
 import { readVaultData, waitForVaultData } from "../lib/probes.mjs";
+import { bounded, DEFAULT_EVAL_TIMEOUT_MS } from "../lib/limits.mjs";
 
 const MODAL = ".modal .subscription-calculator-modal";
 
 export const scenario = {
   id: "s3-currency-save-focus",
   title: "Custom currency save freezes the dialog, persists once, and reopens editable",
+// Abort budget: settings popout discovery plus a gate-held save and re-open checks.
+  budgetMs: 150000,
   async run(ctx, s) {
     const { fixtures, gate } = ctx;
     const label = "SMOKE3";
@@ -44,9 +47,12 @@ export const scenario = {
       await settingsPage.keyboard.type(marker);
       // Select the last typed character with real keyboard input.
       await settingsPage.keyboard.press("Shift+ArrowLeft");
-      s.expect(await symbol.evaluate((el) => document.activeElement === el), "Symbol must hold focus before the save");
+      s.expect(
+        await bounded(symbol.evaluate((el) => document.activeElement === el), DEFAULT_EVAL_TIMEOUT_MS, "Symbol focus probe"),
+        "Symbol must hold focus before the save"
+      );
       s.expect((await symbol.inputValue()) === marker, "Symbol draft value");
-      const selection = await symbol.evaluate((el) => [el.selectionStart, el.selectionEnd]);
+      const selection = await bounded(symbol.evaluate((el) => [el.selectionStart, el.selectionEnd]), DEFAULT_EVAL_TIMEOUT_MS, "Symbol selection probe");
       s.expect(selection[0] === 1 && selection[1] === 2, `selection must cover the last character (got ${JSON.stringify(selection)})`);
     });
 
@@ -72,13 +78,17 @@ export const scenario = {
       s.expect((await symbol.inputValue()) === marker, "frozen Symbol must keep its draft");
     });
     await s.do("draft and selection survive the pending settings update", async () => {
-      const selection = await symbol.evaluate((el) => [el.selectionStart, el.selectionEnd]);
+      const selection = await bounded(symbol.evaluate((el) => [el.selectionStart, el.selectionEnd]), DEFAULT_EVAL_TIMEOUT_MS, "Symbol selection probe");
       s.expect((await symbol.inputValue()) === marker, "Symbol draft must survive the pending window");
       s.expect(selection[0] === 1 && selection[1] === 2, `selection must survive the pending window (got ${JSON.stringify(selection)})`);
-      const focus = await symbol.evaluate((el) => ({
-        active: document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.tagName,
-        symbolHasFocus: document.activeElement === el,
-      }));
+      const focus = await bounded(
+        symbol.evaluate((el) => ({
+          active: document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.tagName,
+          symbolHasFocus: document.activeElement === el,
+        })),
+        DEFAULT_EVAL_TIMEOUT_MS,
+        "pending-save focus probe"
+      );
       await ctx.screenshot("s3-pending-save");
       // Freezing a focused input moves focus (native disabled behavior); the
       // meaningful editable-focus assertion happens on the editor after the update.

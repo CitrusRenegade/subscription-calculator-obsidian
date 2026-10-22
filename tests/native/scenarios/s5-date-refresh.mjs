@@ -7,6 +7,7 @@
 // ribbon control, and the no-write claim
 // is observed two ways: the save-gate call count and unchanged data.json bytes.
 import { setTimeout as sleep } from "node:timers/promises";
+import { bounded, DEFAULT_EVAL_TIMEOUT_MS } from "../lib/limits.mjs";
 import { installFixedDate, restoreRealDate } from "../lib/inject.mjs";
 import { readVaultData } from "../lib/probes.mjs";
 
@@ -41,16 +42,22 @@ async function switchLeafAwayAndBack(page) {
   // sidebar in this layout, where no view header is displayed, and the command
   // reuses and activates the existing leaf. Then assert the intended active leaf.
   await page.locator('.clickable-icon[aria-label="Open subscriptions"]').click();
-  const activeIsView = await page.evaluate(() => {
-    const active = document.querySelector(".workspace-leaf.mod-active");
-    return !!active && !!active.querySelector(".workspace-leaf-content[data-type='subscription-calculator-view']");
-  });
+  const activeIsView = await bounded(
+    page.evaluate(() => {
+      const active = document.querySelector(".workspace-leaf.mod-active");
+      return !!active && !!active.querySelector(".workspace-leaf-content[data-type='subscription-calculator-view']");
+    }),
+    DEFAULT_EVAL_TIMEOUT_MS,
+    "active leaf probe"
+  );
   if (!activeIsView) throw new Error("return did not reactivate the subscriptions view leaf");
 }
 
 export const scenario = {
   id: "s5-date-refresh",
   title: "Date change on return refreshes countdowns without spurious writes",
+// Abort budget: fixtures, shim install/restore and two leaf switches.
+  budgetMs: 120000,
   async run(ctx, s) {
     const { page, fixtures, gate } = ctx;
     const now = new Date();

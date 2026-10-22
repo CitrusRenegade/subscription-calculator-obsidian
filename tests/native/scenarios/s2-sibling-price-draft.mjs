@@ -2,6 +2,7 @@
 // focus survive the view refresh on a fresh node, then clicking away commits exactly
 // once. Determinism comes from the suite-owned save gate (test-only runtime injection).
 import { readVaultData, waitForVaultData } from "../lib/probes.mjs";
+import { bounded, DEFAULT_EVAL_TIMEOUT_MS } from "../lib/limits.mjs";
 
 const PRICE_INPUT = "input.subscription-calculator-money-input";
 const PRICE_DISPLAY = "button.subscription-calculator-money-display";
@@ -10,6 +11,8 @@ const oldNodeDetached = () => window.__smokeOldDraftNode && !window.__smokeOldDr
 export const scenario = {
   id: "s2-sibling-price-draft",
   title: "Sibling price draft and focus survive a card save; commits fire exactly once",
+// Abort budget: two fixtures plus gate-held saves and 8s persistence waits.
+  budgetMs: 150000,
   async run(ctx, s) {
     const { page, fixtures, gate } = ctx;
     const nameA = `SMOKE S2 A ${ctx.run.id}`;
@@ -29,7 +32,10 @@ export const scenario = {
       await cardA().locator(PRICE_DISPLAY).click();
       const input = cardA().locator(PRICE_INPUT);
       await input.waitFor({ state: "visible" });
-      s.expect(await input.evaluate((el) => document.activeElement === el), "price editor for A must take focus");
+      s.expect(
+        await bounded(input.evaluate((el) => document.activeElement === el), DEFAULT_EVAL_TIMEOUT_MS, "price editor focus probe"),
+        "price editor for A must take focus"
+      );
     });
     // Committing by clicking away is the same blur-commit path Enter drives; CDP
     // cannot deliver Enter keydowns to number inputs in this Chromium build (see
@@ -40,7 +46,10 @@ export const scenario = {
       await gate.waitForCalls(1, 6000);
       const inputB = cardB().locator(PRICE_INPUT);
       await inputB.waitFor({ state: "visible" });
-      s.expect(await inputB.evaluate((el) => document.activeElement === el), "price editor for B must take focus");
+      s.expect(
+        await bounded(inputB.evaluate((el) => document.activeElement === el), DEFAULT_EVAL_TIMEOUT_MS, "price editor focus probe"),
+        "price editor for B must take focus"
+      );
       s.expect(await cardA().locator(PRICE_INPUT).isHidden(), "A editor must close when B opens");
     });
     await s.do("draft typed into B's open editor", async () => {
@@ -53,18 +62,26 @@ export const scenario = {
         name: "clear old-node marker",
         run: () => page.evaluate("(() => { delete window.__smokeOldDraftNode; })()"),
       });
-      await cardB()
-        .locator(PRICE_INPUT)
-        .evaluate((el) => {
+      await bounded(
+        cardB().locator(PRICE_INPUT).evaluate((el) => {
           window.__smokeOldDraftNode = el;
-        });
+        }),
+        DEFAULT_EVAL_TIMEOUT_MS,
+        "old-node marker probe"
+      );
       await gate.releaseAll();
       await page.waitForFunction(oldNodeDetached, null, { timeout: 8000 });
       const freshInput = cardB().locator(PRICE_INPUT);
       await freshInput.waitFor({ state: "visible", timeout: 8000 });
       s.expect((await freshInput.inputValue()) === "123.45", "B draft must survive the refresh");
-      s.expect(await freshInput.evaluate((el) => document.activeElement === el), "B editor must be focused after refresh");
-      s.expect(await freshInput.evaluate((el) => el !== window.__smokeOldDraftNode), "assertion must target the fresh node");
+      s.expect(
+        await bounded(freshInput.evaluate((el) => document.activeElement === el), DEFAULT_EVAL_TIMEOUT_MS, "refreshed editor focus probe"),
+        "B editor must be focused after refresh"
+      );
+      s.expect(
+        await bounded(freshInput.evaluate((el) => el !== window.__smokeOldDraftNode), DEFAULT_EVAL_TIMEOUT_MS, "fresh node probe"),
+        "assertion must target the fresh node"
+      );
       s.expect(await cardB().locator(PRICE_DISPLAY).isHidden(), "B display must stay hidden while its editor is open");
       s.expect(await cardA().locator(PRICE_INPUT).isHidden(), "A editor must stay closed after its save");
     });

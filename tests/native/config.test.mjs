@@ -33,4 +33,15 @@ describe("explicit native smoke target", () => {
   it("rejects a bare target flag instead of treating true as a vault name", () => {
     expect(() => resolveConfig({ ...flags, ...parseArgs(["--vault-name"]) }, {})).toThrow(/--vault-name/);
   });
+
+  it("keeps per-scenario budgets in effect until a budget override is given", () => {
+    expect(resolveConfig(flags, {}).scenarioBudgetMs).toBeNull();
+    expect(resolveConfig({ ...flags, scenarioBudget: "90000" }, {}).scenarioBudgetMs).toBe(90000);
+    expect(resolveConfig(flags, { SMOKE_NATIVE_SCENARIO_BUDGET: "120000" }).scenarioBudgetMs).toBe(120000);
+  });
+
+  it("rejects a scenario budget that is not a positive number", () => {
+    expect(() => resolveConfig({ ...flags, scenarioBudget: "soon" }, {})).toThrow(/--scenario-budget/);
+    expect(() => resolveConfig({ ...flags, scenarioBudget: "-5" }, {})).toThrow(/--scenario-budget/);
+  });
 });

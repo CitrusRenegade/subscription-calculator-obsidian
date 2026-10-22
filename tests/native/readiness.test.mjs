@@ -72,3 +72,20 @@ describe("requested placement gating", () => {
     ).toEqual([]);
   });
 });
+
+describe("post-abort fixture guard", () => {
+  it("refuses scenario-driven fixture mutations after an abort", async () => {
+    const fixtures = new Fixtures({}, {});
+    fixtures.cancel = { cancelled: true };
+    await expect(fixtures.addSubscription({ name: "SMOKE late", price: "1.00" })).rejects.toThrow(/aborted/);
+    await expect(fixtures.deleteSubscription("SMOKE late")).rejects.toThrow(/aborted/);
+    await expect(fixtures.addCustomCurrency({ label: "SMOKE" })).rejects.toThrow(/aborted/);
+    await expect(fixtures.setToggleSetting("Total position", "floatingYearlyTotal", true)).rejects.toThrow(/aborted/);
+  });
+
+  it("never refuses cleanup restore because of an abort", async () => {
+    const fixtures = new Fixtures({}, {});
+    fixtures.cancel = { cancelled: true };
+    await expect(fixtures.restore()).resolves.toEqual({ complete: true, problems: [] });
+  });
+});

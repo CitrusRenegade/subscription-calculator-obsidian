@@ -5,6 +5,7 @@
 // for human review and are not a blanket pass for every theme.
 import { setTimeout as sleep } from "node:timers/promises";
 import { readVaultData } from "../lib/probes.mjs";
+import { bounded, DEFAULT_EVAL_TIMEOUT_MS } from "../lib/limits.mjs";
 
 const geometryProbe = (position) => {
     const view = document.querySelector('.view-content.subscription-calculator-view');
@@ -77,7 +78,7 @@ async function measureAndAssert(ctx, s, label, position, visible = true) {
   const { page } = ctx;
   await s.do(`${label}: floating summary visibility invariant`, async () => {
     await sleep(400); // let the rAF-driven layout update settle after any resize
-    const geometry = await page.evaluate(geometryProbe, position);
+    const geometry = await bounded(page.evaluate(geometryProbe, position), DEFAULT_EVAL_TIMEOUT_MS, "summary geometry probe");
     s.expect(geometry !== null, "subscriptions view and floating summary must both exist");
     s.expect(geometry.view.left >= 0 && geometry.view.right <= geometry.viewport.w + 1,
       `view must fit in the viewport: ${JSON.stringify(geometry.view)}, viewport=${geometry.viewport.w}`);
@@ -113,9 +114,13 @@ async function scrollView(page, bottom) {
   await view.hover({ position: { x: 20, y: 20 } });
   await page.mouse.wheel(0, bottom ? 100000 : -100000);
   for (let attempt = 0; attempt < 30; attempt++) {
-    const reached = await view.evaluate((element, end) => end
-      ? element.scrollHeight - element.clientHeight - element.scrollTop < 2
-      : element.scrollTop < 2, bottom);
+    const reached = await bounded(
+      view.evaluate((element, end) => end
+        ? element.scrollHeight - element.clientHeight - element.scrollTop < 2
+        : element.scrollTop < 2, bottom),
+      DEFAULT_EVAL_TIMEOUT_MS,
+      "scroll position probe"
+    );
     if (reached) return;
     await sleep(100);
   }
@@ -135,7 +140,11 @@ async function resizeSidebar(page, width) {
   const sidebar = page.locator('.workspace-split.mod-right-split');
   // Controlled layout setup, like viewport emulation: production observers and
   // layout run normally. This scenario tests plugin geometry, not host resizing.
-  await sidebar.evaluate((element, value) => { element.style.width = `${value}px`; }, width);
+  await bounded(
+    sidebar.evaluate((element, value) => { element.style.width = `${value}px`; }, width),
+    DEFAULT_EVAL_TIMEOUT_MS,
+    "sidebar resize probe"
+  );
   for (let attempt = 0; attempt < 30; attempt++) {
     const current = await sidebar.boundingBox();
     if (current && Math.abs(current.width - width) <= 2) return;
@@ -147,6 +156,8 @@ async function resizeSidebar(page, width) {
 export const scenario = {
   id: "s6-summary-geometry",
   title: "Narrow/wide geometry: floating summary, status bar, controls, bottom space",
+// Abort budget: up to 24 UI-created fixtures plus two full width cycles.
+  budgetMs: 360000,
   async run(ctx, s) {
     const { page, fixtures } = ctx;
     await fixtures.ensureViewOpen();
@@ -172,7 +183,7 @@ export const scenario = {
       await scrollView(page, false);
       for (let count = 0; count <= 24; count++) {
         await sleep(100);
-        const geometry = await page.evaluate(geometryProbe, "bottom");
+        const geometry = await bounded(page.evaluate(geometryProbe, "bottom"), DEFAULT_EVAL_TIMEOUT_MS, "summary geometry probe");
         if (geometry?.expectedVisible) return `${count} suite-owned subscriptions added`;
         s.expect(count < 24, "24 fixture cards must move the static total below the view; visible geometry coverage is required");
         await fixtures.addSubscription({ name: `SMOKE S6 ${ctx.run.id} ${count + 1}`, price: "1.00" });

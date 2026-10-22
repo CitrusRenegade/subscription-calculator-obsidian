@@ -7,6 +7,8 @@ const MODAL = ".modal .subscription-calculator-modal";
 export const scenario = {
   id: "s1-icon-drafts",
   title: "Add/Edit dialogs: conditional icon controls and retained drafts",
+// Abort budget: modal interactions are 6s-bounded; this is the whole-scenario cap.
+  budgetMs: 120000,
   async run(ctx, s) {
     const { page, fixtures } = ctx;
     const name = `SMOKE S1 ${ctx.run.id}`;

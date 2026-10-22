@@ -8,6 +8,8 @@
 //    genuine initial-focus precondition, which must report Blocked.
 // Neither creates fixtures; leftover dialogs are closed by the runner's cleanup.
 
+import { bounded, DEFAULT_EVAL_TIMEOUT_MS } from "../lib/limits.mjs";
+
 const MODAL = ".modal .subscription-calculator-modal";
 const INJECT_DEFECT = `(() => {
     const field = document.querySelector('.modal .subscription-calculator-emoji-field');
@@ -20,6 +22,8 @@ const INJECT_DEFECT = `(() => {
 export const demoFailure = {
   id: "demo-injected-failure",
   title: "Demonstration: an injected UI defect is detected as Failed",
+// Abort budget: two dialog steps plus one bounded injection.
+  budgetMs: 90000,
   async run(ctx, s) {
     const { page, fixtures } = ctx;
     await fixtures.ensureViewOpen();
@@ -33,7 +37,7 @@ export const demoFailure = {
       await modal.locator('select[aria-label="Icon"]').selectOption("emoji");
     });
     await s.do("inject a bounded test-only UI defect: emoji field stays hidden", async () => {
-      const injected = await page.evaluate(INJECT_DEFECT);
+      const injected = await bounded(page.evaluate(INJECT_DEFECT), DEFAULT_EVAL_TIMEOUT_MS, "injected defect probe");
       if (!injected.ok) throw new Error(`injection failed: ${injected.error}`);
       // Registered before the assertion: the defect must be undone even on failure.
       ctx.pageCleanup.push({
@@ -59,6 +63,8 @@ export const demoFailure = {
 export const demoBlocked = {
   id: "demo-unmet-focus",
   title: "Demonstration: an unmet focus precondition reports Blocked",
+// Abort budget: two dialog steps.
+  budgetMs: 90000,
   async run(ctx, s) {
     const { page, fixtures } = ctx;
     await fixtures.ensureViewOpen();

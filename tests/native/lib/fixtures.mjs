@@ -6,6 +6,7 @@
 // app.setting open/close and leaf detach are navigation/cleanup setup only, never a
 // tested behavior.
 import { setTimeout as sleep } from "node:timers/promises";
+import { bounded, DEFAULT_EVAL_TIMEOUT_MS } from "./limits.mjs";
 import { readVaultData, waitForVaultData } from "./probes.mjs";
 import { ScenarioBlocked } from "./steps.mjs";
 
@@ -62,11 +63,20 @@ export class Fixtures {
   constructor(page, config) {
     this.page = page;
     this.config = config;
+    // Set by the runner per scenario: once the budget guard is cancelled, the
+    // abandoned scenario's fixture calls must refuse to mutate. restore() clears
+    // this so cleanup itself is never refused.
+    this.cancel = null;
+  }
+
+  assertActive() {
+    if (this.cancel?.cancelled) throw new Error("scenario aborted by its budget; fixture mutation refused");
   }
 
   // --- View ---
 
   async ensureViewOpen() {
+    this.assertActive();
     if (this.viewWasOpen === null) {
       this.viewWasOpen = await this.page
         .locator(".subscription-calculator-add-card")
@@ -90,14 +100,18 @@ export class Fixtures {
    * input inside THIS modal; unmet focus is Blocked, never a pass.
    */
   async expectInitialFocus(modal, expectedAria, context) {
-    const focused = await modal.evaluate((element, expected) => {
-      const active = element.ownerDocument.activeElement;
-      return {
-        inside: !!active && element.contains(active),
-        tag: active?.tagName ?? null,
-        aria: active?.getAttribute("aria-label") ?? null,
-      };
-    }, expectedAria);
+    const focused = await bounded(
+      modal.evaluate((element, expected) => {
+        const active = element.ownerDocument.activeElement;
+        return {
+          inside: !!active && element.contains(active),
+          tag: active?.tagName ?? null,
+          aria: active?.getAttribute("aria-label") ?? null,
+        };
+      }, expectedAria),
+      DEFAULT_EVAL_TIMEOUT_MS,
+      "initial focus probe"
+    );
     if (!(focused.inside && focused.tag === "INPUT" && focused.aria === expectedAria)) {
       throw new ScenarioBlocked(
         `${context} did not establish initial focus on "${expectedAria}" (focus: ${focused.tag}/${focused.aria ?? "none"}, inside modal: ${focused.inside})`
@@ -108,7 +122,8 @@ export class Fixtures {
   // --- Subscriptions ---
 
   /** Create a subscription through the Add dialog. */
-  async addSubscription({ name, price, currency = "USD", period = "monthly", startDate = null }) {
+  async addSubscription({ name, price, currency = "USD", period = "monthly", startDate = null, serviceUrl = null }) {
+    this.assertActive();
     await this.ensureViewOpen();
     await this.page.locator(".subscription-calculator-add-card").click();
     const modal = this.page.locator(".modal .subscription-calculator-modal");
@@ -119,6 +134,7 @@ export class Fixtures {
     await modal.locator('select[aria-label="Currency"]').selectOption(currency);
     await modal.locator('select[aria-label="Billing period"]').selectOption(period);
     if (startDate) await modal.locator('input[aria-label="Start date"]').fill(startDate);
+    if (serviceUrl) await modal.locator('input[aria-label="Service URL"]').fill(serviceUrl);
     // Register the fixture intent before the save so a successful write with a later
     // failed wait can never orphan the fixture; the id is reconciled afterwards.
     const registered = { name, id: null };
@@ -141,6 +157,7 @@ export class Fixtures {
    * truly absent from the UI and the persisted data.
    */
   async deleteSubscription(name) {
+    this.assertActive();
     await this.ensureViewOpen();
     let card = this.cardLocator(name);
     if (!(await card.isVisible().catch(() => false))) {
@@ -176,14 +193,16 @@ export class Fixtures {
 
   /** Find THIS vault's own settings popout, validated by marker identity. */
   async findOwnedSettingsPopout() {
-    const claim = await this.page
-      .evaluate(CLAIM_SETTINGS_MARKER_SOURCE)
-      .catch((error) => ({ ok: false, error: String(error) }));
+    const claim = await bounded(this.page.evaluate(CLAIM_SETTINGS_MARKER_SOURCE), DEFAULT_EVAL_TIMEOUT_MS, "settings popout claim").catch(
+      (error) => ({ ok: false, error: String(error) })
+    );
     if (!claim.ok) return null; // the main page has no open settings popout right now
     let found = null;
     for (const candidate of this.page.context().pages()) {
       if (candidate === this.page || candidate.isClosed()) continue;
-      const read = await candidate.evaluate(READ_SETTINGS_MARKER_SOURCE).catch(() => null);
+      const read = await bounded(candidate.evaluate(READ_SETTINGS_MARKER_SOURCE), DEFAULT_EVAL_TIMEOUT_MS, "settings popout marker probe").catch(
+        () => null
+      );
       if (read?.marker === claim.marker) {
         found = candidate;
         break;
@@ -191,10 +210,16 @@ export class Fixtures {
     }
     // The marker is temporary: clear it through the main reference and, when a
     // page was found, on the popout itself (it may close between claim and clear).
-    await this.page
-      .evaluate(`(() => { try { delete app.setting.popout.win.__subcalcSettingsOwner; } catch (error) { /* already gone */ } })()`)
-      .catch(() => {});
-    if (found) await found.evaluate(CLEAR_SETTINGS_MARKER_SOURCE).catch(() => {});
+    await bounded(
+      this.page.evaluate(
+        `(() => { try { delete app.setting.popout.win.__subcalcSettingsOwner; } catch (error) { /* already gone */ } })()`
+      ),
+      DEFAULT_EVAL_TIMEOUT_MS,
+      "settings marker clear"
+    ).catch(() => {});
+    if (found) {
+      await bounded(found.evaluate(CLEAR_SETTINGS_MARKER_SOURCE), DEFAULT_EVAL_TIMEOUT_MS, "settings marker clear").catch(() => {});
+    }
     return found;
   }
 
@@ -203,13 +228,13 @@ export class Fixtures {
     // command toggles an already-open window, and unrelated popouts are left alone.
     const existing = await this.findOwnedSettingsPopout();
     if (existing) {
-      await this.page.evaluate(CLOSE_SETTINGS_SOURCE);
+      await bounded(this.page.evaluate(CLOSE_SETTINGS_SOURCE), DEFAULT_EVAL_TIMEOUT_MS, "settings window close");
       for (let i = 0; i < 16 && !existing.isClosed(); i++) await sleep(250);
     }
     // Obsidian routes palette entries and commands through its active-window
     // tracking, which does not reliably target a background test window, so the
     // documented settings API is the navigation setup here (see tests/README.md).
-    await this.page.evaluate(OPEN_SETTINGS_SOURCE);
+    await bounded(this.page.evaluate(OPEN_SETTINGS_SOURCE), DEFAULT_EVAL_TIMEOUT_MS, "settings window open");
     for (let i = 0; i < 24; i++) {
       const popout = await this.findOwnedSettingsPopout();
       if (popout && (await popout.locator(".vertical-tab-nav-item").first().isVisible({ timeout: 300 }).catch(() => false))) {
@@ -224,7 +249,7 @@ export class Fixtures {
 
   async closeSettings() {
     // The popout's header close button is hover-gated; the documented API closes it.
-    await this.page.evaluate(CLOSE_SETTINGS_SOURCE);
+    await bounded(this.page.evaluate(CLOSE_SETTINGS_SOURCE), DEFAULT_EVAL_TIMEOUT_MS, "settings window close");
     const popout = this.settingsPage;
     this.settingsPage = undefined;
     if (!popout) return;
@@ -263,6 +288,7 @@ export class Fixtures {
 
   /** Add a custom currency through the real settings UI (ungated fixture flavor). */
   async addCustomCurrency({ label, marker = "" }) {
+    this.assertActive();
     const settingsPage = await this.openSettings();
     await this.openCustomCurrenciesPage(settingsPage);
     await settingsPage.locator('[aria-label="Add currency"]').click();
@@ -292,6 +318,7 @@ export class Fixtures {
 
   /** Delete a custom currency by label through the settings UI and its confirmation. */
   async deleteCustomCurrency(label, displayLabel) {
+    this.assertActive();
     // A registered intent may never have persisted (the scenario can be blocked
     // before its save); reconcile persisted absence before opening any window.
     const persisted = await readVaultData(this.config);
@@ -335,6 +362,7 @@ export class Fixtures {
    * verified afterwards, whether or not a click was needed.
    */
   async setToggleSetting(name, key, value, { record = true } = {}) {
+    this.assertActive();
     const settingsPage = this.settingsPage ?? (await this.openSettings());
     await this.openPluginTab(settingsPage);
     const row = this.namedSettingRow(settingsPage, name);
@@ -358,6 +386,17 @@ export class Fixtures {
    * are collected, never thrown past the caller, and reported in the run summary.
    */
   async restore() {
+    // Cleanup runs after possible aborts and must never be refused by the guard.
+    const cancel = this.cancel;
+    this.cancel = null;
+    try {
+      return await this.restoreFixtures();
+    } finally {
+      this.cancel = cancel;
+    }
+  }
+
+  async restoreFixtures() {
     const problems = [];
     for (const change of [...this.settingChanges].reverse()) {
       try {
@@ -409,7 +448,9 @@ export class Fixtures {
     // If this run opened the subscriptions view, undo that layout change as well.
     if (this.viewWasOpen === false) {
       try {
-        const state = await this.page.evaluate(DETACH_VIEW_SOURCE).catch((error) => ({ ok: false, error: String(error) }));
+        const state = await bounded(this.page.evaluate(DETACH_VIEW_SOURCE), DEFAULT_EVAL_TIMEOUT_MS, "subscriptions view close").catch(
+          (error) => ({ ok: false, error: String(error) })
+        );
         if (!state.ok) problems.push(`close subscriptions view opened by the run: ${state.error}`);
       } catch (error) {
         problems.push(`close subscriptions view opened by the run: ${error.message}`);

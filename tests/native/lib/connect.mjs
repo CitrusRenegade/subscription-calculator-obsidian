@@ -2,7 +2,7 @@
 // unique window match, loaded plugin, bounded discovery, detach-only disconnect.
 import path from "node:path";
 import { createRequire } from "node:module";
-import { setTimeout as sleep } from "node:timers/promises";
+import { bounded } from "./limits.mjs";
 
 function normalizedPath(value) {
   const windows = /^[a-z]:[\\/]|^\\\\/i.test(value);
@@ -10,14 +10,6 @@ function normalizedPath(value) {
   return windows
     ? path.win32.normalize(value).replace(/[\\/]+$/, "").toLowerCase()
     : path.normalize(value).replace(/\/+$/, "") || "/";
-}
-
-async function bounded(promise, timeoutMs, description) {
-  const timeout = sleep(timeoutMs).then(() => {
-    throw new Error(`${description} timed out after ${timeoutMs}ms`);
-  });
-  timeout.catch(() => undefined); // no unhandled rejection when the main promise wins
-  return Promise.race([promise, timeout]);
 }
 
 // Page-side probe: identify the vault and plugin state of each open target.

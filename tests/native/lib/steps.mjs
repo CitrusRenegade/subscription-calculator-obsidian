@@ -31,8 +31,9 @@ export function scenarioStatusOf(error) {
 
 /** Ordered step log for the report; `expect` failures abort the scenario. */
 export class Steps {
-  constructor() {
+  constructor(cancel = null) {
     this.entries = [];
+    this.cancel = cancel;
   }
 
   record(name, ok, detail) {
@@ -41,6 +42,12 @@ export class Steps {
 
   /** Run one named step; its result is recorded and rethrown on failure. */
   async do(name, fn) {
+    // Promise.race cannot stop an aborted scenario's code: once the budget guard is
+    // cancelled, every step boundary the abandoned run reaches must refuse to execute
+    // or record, so its late settle cannot mutate state after the abort.
+    if (this.cancel?.cancelled) {
+      throw new ScenarioTimeout(`scenario aborted; step "${name}" was not executed`);
+    }
     try {
       const detail = await fn();
       this.record(name, true, typeof detail === "object" ? JSON.stringify(detail) : (detail ?? null));

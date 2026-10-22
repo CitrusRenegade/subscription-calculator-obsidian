@@ -10,6 +10,7 @@ import { readFile, stat } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { bounded, DEFAULT_EVAL_TIMEOUT_MS } from "./limits.mjs";
 
 export function sha256(buffer) {
   return createHash("sha256").update(buffer).digest("hex");
@@ -36,7 +37,7 @@ const readinessProbe = () =>
   });
 
 export async function readReadiness(page) {
-  return page.evaluate(readinessProbe);
+  return bounded(page.evaluate(readinessProbe), DEFAULT_EVAL_TIMEOUT_MS, "renderer readiness probe");
 }
 
 /** Renderer and workspace state used by scenario preconditions. */
@@ -58,7 +59,7 @@ const rendererState = () => ({
 });
 
 export async function readRendererState(page) {
-  return page.evaluate(rendererState);
+  return bounded(page.evaluate(rendererState), DEFAULT_EVAL_TIMEOUT_MS, "renderer state probe");
 }
 
 export async function waitForRenders(page, timeoutMs = 5000) {
@@ -97,6 +98,30 @@ export async function waitForVaultData(config, predicate, timeoutMs = 8000, desc
     }
     await sleep(150);
   }
+}
+
+/**
+ * Bounded wait until data.json stops changing: several consecutive equal hashes.
+ * Used after fixture setup that fires unobserved background work (icon commits),
+ * so later steps can attribute every write they see to their own actions.
+ */
+export async function waitForDataQuiet(
+  config,
+  { quietReads = 3, intervalMs = 800, timeoutMs = 30000 } = {}
+) {
+  const deadline = Date.now() + timeoutMs;
+  let stable = await readVaultData(config);
+  let quiet = 0;
+  while (quiet < quietReads && Date.now() < deadline) {
+    await sleep(intervalMs);
+    const next = await readVaultData(config);
+    if (next.hash === stable.hash) quiet += 1;
+    else {
+      quiet = 0;
+      stable = next;
+    }
+  }
+  return { settled: quiet >= quietReads, last: stable };
 }
 
 // --- Artifact identity ---
@@ -161,12 +186,12 @@ const WINDOW_STATE_SOURCE = `(() => {
   })()`;
 
 export async function getNativeWindowHandle(page) {
-  return page.evaluate(WINDOW_STATE_SOURCE);
+  return bounded(page.evaluate(WINDOW_STATE_SOURCE), DEFAULT_EVAL_TIMEOUT_MS, "native window handle probe");
 }
 
 /** Native window truth used by preconditions; never activates the window. */
 export async function readNativeWindowState(page) {
-  return page.evaluate(WINDOW_STATE_SOURCE);
+  return bounded(page.evaluate(WINDOW_STATE_SOURCE), DEFAULT_EVAL_TIMEOUT_MS, "native window state probe");
 }
 
 // The renderer's module registry (`require('obsidian')`) is the supported way to
@@ -183,7 +208,7 @@ const API_VERSION_SOURCE = `(() => {
   })()`;
 
 export async function readObsidianApiVersion(page) {
-  return page.evaluate(API_VERSION_SOURCE);
+  return bounded(page.evaluate(API_VERSION_SOURCE), DEFAULT_EVAL_TIMEOUT_MS, "Obsidian API version probe");
 }
 
 /**

@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process";
 import { setTimeout as sleep } from "node:timers/promises";
 import path from "node:path";
 import { readVaultData, waitForVaultData } from "../lib/probes.mjs";
+import { bounded, DEFAULT_EVAL_TIMEOUT_MS } from "../lib/limits.mjs";
 
 // Counts only: the live plugin instance is never returned across page.evaluate
 // (a returned object arrives as a fresh serialization clone, so comparing values
@@ -29,6 +30,8 @@ const pluginReplaced = () => {
 export const scenario = {
   id: "s4-reload-persistence",
   title: "Plugin reload persists suite-owned data without duplicate registration",
+// Abort budget: two CLI spawns (15s+30s) and two 20-30s reload poll loops.
+  budgetMs: 240000,
   async run(ctx, s) {
     const { page, fixtures } = ctx;
     const name = `SMOKE S4 ${ctx.run.id}`;
@@ -41,12 +44,18 @@ export const scenario = {
     );
     if (fixtures.settingsPage && !fixtures.settingsPage.isClosed()) await fixtures.closeSettings();
 
-    const baseline = await s.do("capture registration baseline", () => page.evaluate(REGISTRATION_STATE));
+    const baseline = await s.do("capture registration baseline", () =>
+      bounded(page.evaluate(REGISTRATION_STATE), DEFAULT_EVAL_TIMEOUT_MS, "registration baseline probe")
+    );
     ctx.pageCleanup.push({
       name: "clear plugin-instance marker",
       run: () => page.evaluate("(() => { delete window.__smokePluginRef; })()"),
     });
-    await page.evaluate("(() => { window.__smokePluginRef = app.plugins.plugins['subscription-calculator']; })()");
+    await bounded(
+      page.evaluate("(() => { window.__smokePluginRef = app.plugins.plugins['subscription-calculator']; })()"),
+      DEFAULT_EVAL_TIMEOUT_MS,
+      "plugin instance marker probe"
+    );
     const persisted = await waitForVaultData(
       ctx.config,
       (data) => data.subscriptions.some((item) => item.name === name),
@@ -84,7 +93,7 @@ export const scenario = {
     });
     await s.do("a new plugin instance is loaded", async () => {
       for (let i = 0; i < 60; i++) {
-        if (await page.evaluate(pluginReplaced).catch(() => false)) return;
+        if (await bounded(page.evaluate(pluginReplaced), DEFAULT_EVAL_TIMEOUT_MS, "plugin replacement probe").catch(() => false)) return;
         await sleep(500);
       }
       s.expect(false, "plugin instance was not replaced after reload within 30s");
@@ -97,7 +106,7 @@ export const scenario = {
       s.expect(false, "subscriptions view did not become ready after reload within 20s");
     });
     await s.do("registered behavior is not duplicated", async () => {
-      const after = await page.evaluate(REGISTRATION_STATE);
+      const after = await bounded(page.evaluate(REGISTRATION_STATE), DEFAULT_EVAL_TIMEOUT_MS, "registration state probe");
       s.expect(
         JSON.stringify(after.commands) === JSON.stringify(baseline.commands) && baseline.commands.length > 0,
         `command set changed: ${JSON.stringify(baseline.commands)} -> ${JSON.stringify(after.commands)}`
@@ -106,7 +115,10 @@ export const scenario = {
       s.expect(after.settingsTabs === 1, `settings tabs after reload: ${after.settingsTabs}`);
       s.expect(after.viewLeaves === baseline.viewLeaves, `view leaves changed: ${baseline.viewLeaves} -> ${after.viewLeaves}`);
       s.expect(after.floatingPanels <= 1, `floating summary panels after reload: ${after.floatingPanels}`);
-      s.expect(await page.evaluate(pluginReplaced), "plugin instance identity must differ after reload (renderer-side marker comparison)");
+      s.expect(
+        await bounded(page.evaluate(pluginReplaced), DEFAULT_EVAL_TIMEOUT_MS, "plugin replacement probe"),
+        "plugin instance identity must differ after reload (renderer-side marker comparison)"
+      );
     });
     await s.do("suite-owned data survived the reload", async () => {
       await waitForVaultData(
@@ -134,10 +146,14 @@ export const scenario = {
       // Obsidian mirrors toggle state on the container's is-enabled class; the
       // checkbox input's checked property is never synced in this build, so
       // isChecked() would read false regardless of the real value.
-      const toggleOn = await fixtures
-        .namedSettingRow(settingsPage, "Confirm before delete")
-        .locator(".checkbox-container")
-        .evaluate((el) => el.classList.contains("is-enabled"));
+      const toggleOn = await bounded(
+        fixtures
+          .namedSettingRow(settingsPage, "Confirm before delete")
+          .locator(".checkbox-container")
+          .evaluate((el) => el.classList.contains("is-enabled")),
+        DEFAULT_EVAL_TIMEOUT_MS,
+        "toggle state probe"
+      );
       s.expect(toggleOn === false, "settings UI must show the persisted value after reload");
       await fixtures.closeSettings();
     });

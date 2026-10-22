@@ -14,6 +14,8 @@ export const DEFAULTS = {
   widthFraction: 0.72,
   heightFraction: 0.87,
   reportRoot: path.resolve(REPO_ROOT, "..", "subscription-calculator-smoke-runs"),
+  // Null keeps the per-scenario budgets in effect; a value overrides all of them.
+  scenarioBudgetMs: null,
 };
 
 function pick(flag, env, fallback) {
@@ -24,6 +26,7 @@ function pick(flag, env, fallback) {
 
 /** Resolve CLI flags > environment > portable suite defaults. */
 export function resolveConfig(flags = {}, env = globalThis.process?.env ?? {}) {
+  const budgetOverride = pick(flags.scenarioBudget, env.SMOKE_NATIVE_SCENARIO_BUDGET);
   const config = {
     vaultName: pick(flags.vaultName, env.SMOKE_NATIVE_VAULT_NAME),
     vaultPath: pick(flags.vaultPath, env.SMOKE_NATIVE_VAULT_PATH),
@@ -34,9 +37,13 @@ export function resolveConfig(flags = {}, env = globalThis.process?.env ?? {}) {
     heightFraction: Number(pick(flags.heightFraction, env.SMOKE_NATIVE_HEIGHT_FRACTION, DEFAULTS.heightFraction)),
     reportRoot: pick(flags.reportDir, env.SMOKE_NATIVE_REPORT_DIR, DEFAULTS.reportRoot),
     placeWindow: !(flags.skipPlace ?? flags["skip-place"]),
+    scenarioBudgetMs: budgetOverride ? Number(budgetOverride) : DEFAULTS.scenarioBudgetMs,
   };
   const required = [["vaultName", "--vault-name"], ["vaultPath", "--vault-path"], ["cdpEndpoint", "--cdp-endpoint"]];
   if (config.placeWindow) required.push(["displayDeviceName", "--display"]);
+  if (config.scenarioBudgetMs !== null && (!Number.isFinite(config.scenarioBudgetMs) || config.scenarioBudgetMs <= 0)) {
+    throw new Error("--scenario-budget must be a positive number of milliseconds");
+  }
   const missing = required.filter(([key]) => typeof config[key] !== "string" || !config[key].trim());
   if (missing.length) {
     throw new Error(`Missing native smoke configuration: ${missing.map(([, flag]) => flag).join(", ")}. Read repository-local AGENTS.md and pass flags or SMOKE_NATIVE_* environment variables; no machine target is assumed.`);

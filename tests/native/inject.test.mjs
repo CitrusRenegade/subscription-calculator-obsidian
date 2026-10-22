@@ -4,7 +4,7 @@
 // verified without a live Obsidian renderer.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { JSDOM } from "jsdom";
-import { SaveGate } from "./lib/inject.mjs";
+import { SaveGate, SAVE_GATE_FAIL_MESSAGE } from "./lib/inject.mjs";
 
 const PLUGIN_ID = "subscription-calculator";
 
@@ -153,5 +153,85 @@ describe("save gate ownership", () => {
     await gate.releaseAll();
     await expect(savePromise).resolves.toBe("saved");
     await gate.uninstall();
+  });
+
+  it("rejects fail-mode saves before the original runs and settles them at once", async () => {
+    stubEnvironment();
+    const { instance, original } = makeOwnPlugin();
+    setPlugin(instance);
+    const gate = new SaveGate(fakePage());
+    await gate.install("fail");
+    original.mockClear();
+    await expect(instance.savePluginData()).rejects.toThrow(SAVE_GATE_FAIL_MESSAGE);
+    expect(original).not.toHaveBeenCalled();
+    expect(await gate.calls()).toBe(1);
+    // Zero in-flight saves proves the failing save settled instead of queuing.
+    await expect(gate.awaitSettlement(50)).resolves.toBeUndefined();
+    await gate.setMode("pass");
+    await expect(instance.savePluginData()).resolves.toBe("saved");
+    await expect(gate.uninstall()).resolves.toMatchObject({ ok: true, calls: 2 });
+    expect(instance.savePluginData).toBe(original);
+  });
+});
+
+// Page whose probe really runs (the page applies the call) but whose response
+// never comes back: the exact shape of a hung renderer evaluation.
+const lostResponsePage = () => ({
+  evaluate: (probe, arg) => {
+    try {
+      probe(arg);
+    } catch {
+      // install failures surface through cleanup, not here
+    }
+    return new Promise(() => {});
+  },
+});
+
+describe("bounded gate operations", () => {
+  it("rejects a hung install instead of waiting forever", async () => {
+    stubEnvironment();
+    const { instance } = makeOwnPlugin();
+    setPlugin(instance);
+    const gate = new SaveGate({ evaluate: () => new Promise(() => {}) }, () => {}, { evalTimeoutMs: 25 });
+    await expect(gate.install("hold")).rejects.toThrow(/timed out/);
+    expect(gate.installed).toBe(false);
+    expect(gate.installAttempted).toBe(true);
+  });
+
+  it("still uninstalls a wrapper whose install response was lost", async () => {
+    stubEnvironment();
+    const { instance, original } = makeOwnPlugin();
+    setPlugin(instance);
+    const gate = new SaveGate(lostResponsePage(), () => {}, { evalTimeoutMs: 25 });
+    await expect(gate.install("hold")).rejects.toThrow(/timed out/);
+    expect(instance.savePluginData).not.toBe(original);
+    gate.page = fakePage();
+    await expect(gate.uninstall()).resolves.toMatchObject({ ok: true });
+    expect(instance.savePluginData).toBe(original);
+    // A second uninstall seeing no state proves the gate state was really deleted.
+    await expect(gate.uninstall()).resolves.toMatchObject({ ok: true, already: true });
+  });
+
+  it("fails settlement on a lost page connection instead of reading zero", async () => {
+    stubEnvironment();
+    const gate = new SaveGate({ evaluate: () => Promise.reject(new Error("CDP connection lost")) }, () => {}, {
+      evalTimeoutMs: 25,
+    });
+    gate.installed = true;
+    await expect(gate.awaitSettlement(100)).rejects.toThrow(/could not be observed: CDP connection lost/);
+  });
+
+  it("rejects a hung settlement probe instead of treating it as settled", async () => {
+    stubEnvironment();
+    const gate = new SaveGate({ evaluate: () => new Promise(() => {}) }, () => {}, { evalTimeoutMs: 25 });
+    gate.installed = true;
+    await expect(gate.awaitSettlement(1000)).rejects.toThrow(/could not be observed/);
+  });
+
+  it("skips uninstall when no install was ever attempted", async () => {
+    stubEnvironment();
+    const gate = new SaveGate(fakePage());
+    expect(gate.installAttempted).toBe(false);
+    await expect(gate.uninstall()).resolves.toBeUndefined();
   });
 });
