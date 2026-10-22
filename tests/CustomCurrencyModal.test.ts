@@ -17,6 +17,12 @@ function setup(currency?: CurrencyMeta, used = false, routed = false) {
   const format = modal.contentEl.querySelector<HTMLSelectElement>('select[aria-label="Price format"]')!;
   return { store, saved, modal, input, format };
 }
+class ProbeCurrencyModal extends CustomCurrencyModal {
+  public failCapture = false;
+  public armCaptureFailure(): void {
+    this.trackBusyTarget({ setBusy: (busy) => { if (busy && this.failCapture) throw new Error("capture exploded"); } });
+  }
+}
 describe("CustomCurrencyModal", () => {
   beforeEach(resetObsidianDom);
   it("shows a fractional example for legacy one-decimal currencies", () => {
@@ -93,6 +99,25 @@ describe("CustomCurrencyModal", () => {
     // Initially locked because the currency is used; failure restores that exact state.
     expect(format.disabled).toBe(true);
     expect(modal.contentEl.textContent).toContain("disk full");
+  });
+  it("releases the dialog when a tracked target throws during capture", async () => {
+    const store = { addCustomCurrency: vi.fn().mockResolvedValue(undefined), updateCustomCurrency: vi.fn().mockResolvedValue(undefined),
+      deleteCustomCurrency: vi.fn().mockResolvedValue(undefined), isCurrencyUsed: vi.fn(() => true) };
+    const saved = vi.fn();
+    const modal = new ProbeCurrencyModal(new App() as unknown as ObsidianApp, store, saved, token);
+    modal.open();
+    modal.armCaptureFailure();
+    const label = () => modal.contentEl.querySelector<HTMLInputElement>('input[aria-label="Currency label"]')!;
+    modal.failCapture = true;
+    findButton(modal.contentEl, "Save").click();
+    await vi.waitFor(() => expect(label().disabled).toBe(false));
+    expect(store.updateCustomCurrency).not.toHaveBeenCalled();
+    expect(modal.contentEl.textContent).toContain("capture exploded");
+    // The released dialog must accept a retry once the transient failure is gone.
+    modal.failCapture = false;
+    findButton(modal.contentEl, "Save").click();
+    await vi.waitFor(() => expect(store.updateCustomCurrency).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(modal.contentEl.isConnected).toBe(false));
   });
   it("preserves legacy precision and locks it for used currencies", async () => {
     const { modal, format, store } = setup({ ...token, scale: 3 }, true);

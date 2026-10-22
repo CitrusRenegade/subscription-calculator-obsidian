@@ -147,10 +147,11 @@ export abstract class UnsavedChangesModal extends Modal {
     onError?: (cause: unknown) => void;
   } = {}): Promise<void> {
     if (this.operationRunning) return;
-    this.operationRunning = true;
-    if (options.lock !== "none") this.setFormBusy(true, options.lock === "fields-and-buttons");
-    for (const target of this.busyTargets) target.setBusy(true);
     try {
+      // Acquisition can throw (tracked targets); it belongs inside the released path.
+      this.operationRunning = true;
+      if (options.lock !== "none") this.setFormBusy(true, options.lock === "fields-and-buttons");
+      for (const target of this.busyTargets) target.setBusy(true);
       await run();
     } catch (cause) {
       if (options.onError) options.onError(cause);
