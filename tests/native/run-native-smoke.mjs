@@ -5,9 +5,12 @@
 // placement on the configured secondary display, real locator/keyboard interactions.
 // Entirely separate from `npm run check`; never builds or rewrites the artifact.
 //
-// There is no outer racing watchdog: every scenario is awaited completely before
-// cleanup runs (each step is bounded by Playwright timeouts), so a scenario can
-// never race its own cleanup.
+// Every scenario run races a whole-scenario budget and every page evaluation is
+// individually bounded: Playwright's setDefaultTimeout does not apply to evaluate(),
+// so a hung renderer aborts the scenario with ScenarioTimeout while cleanup still
+// runs, each step on its own bound. A timed-out page call never proves the page did
+// not apply it, so cleanup attempts restores regardless and the run reports
+// INCOMPLETE whenever cleanup could not be confirmed.
 //
 // Exit codes: 0 success · 1 failure (>=1 Failed) · 2 incomplete (Blocked/cleanup) · 3 harness error.
 import { mkdir, readdir, writeFile } from "node:fs/promises";
@@ -19,7 +22,15 @@ import { connectSmoke, loadPlaywright } from "./lib/connect.mjs";
 import { SaveGate, restoreRealDate } from "./lib/inject.mjs";
 import { Fixtures } from "./lib/fixtures.mjs";
 import { getReadinessProblems } from "./lib/readiness.mjs";
-import { ScenarioBlocked, scenarioStatusOf, Steps } from "./lib/steps.mjs";
+import { ScenarioBlocked, ScenarioTimeout, scenarioStatusOf, Steps } from "./lib/steps.mjs";
+import {
+  bounded,
+  boundedSteps,
+  createCancelGuard,
+  DEFAULT_CLEANUP_STEP_TIMEOUT_MS,
+  DEFAULT_SCENARIO_BUDGET_MS,
+  runWithBudget,
+} from "./lib/limits.mjs";
 import {
   getNativeWindowHandle,
   placeTestWindow,
@@ -36,10 +47,11 @@ import { scenario as s3 } from "./scenarios/s3-currency-save-focus.mjs";
 import { scenario as s4 } from "./scenarios/s4-reload-persistence.mjs";
 import { scenario as s5 } from "./scenarios/s5-date-refresh.mjs";
 import { scenario as s6 } from "./scenarios/s6-summary-geometry.mjs";
+import { scenario as s7 } from "./scenarios/s7-form-busy.mjs";
 import { demoBlocked, demoFailure } from "./scenarios/demo.mjs";
 
 const proc = globalThis.process;
-const ALL_SCENARIOS = [s1, s2, s3, s4, s5, s6];
+const ALL_SCENARIOS = [s1, s2, s3, s4, s5, s6, s7];
 
 const out = (message) => proc.stdout.write(`${message}\n`);
 const err = (message) => proc.stderr.write(`${message}\n`);
@@ -88,7 +100,7 @@ async function closeLeftoverDialogs(page) {
 /** Obsidian version from the CDP /json/version user agent (no navigator probes). */
 async function obsidianVersionFromCdp(endpoint) {
   try {
-    const info = await (await fetch(`${endpoint}/json/version`)).json();
+    const info = await (await fetch(`${endpoint}/json/version`, { signal: AbortSignal.timeout(6000) })).json();
     return info["User-Agent"]?.match(/obsidian[/]([\d.]+)/)?.[1] ?? null;
   } catch {
     return null;
@@ -204,21 +216,28 @@ async function main() {
       fixtures,
       dateInjectionUsed: false,
       evidence: [],
+      /** Per-scenario abort guard; replaced before each scenario starts. */
+      cancel: createCancelGuard(),
       /** Registered per-scenario page-state cleanups; always run, success or failure. */
       pageCleanup: [],
       screenshot: async (name) => {
+        // An aborted scenario's late screenshot would mutate evidence after the abort.
+        if (ctx.cancel.cancelled) throw new ScenarioTimeout("scenario aborted; evidence screenshot skipped");
         const file = `${name}.png`;
         const target = path.join(evidenceDir, file);
-        await page.screenshot({ path: target });
+        await bounded(page.screenshot({ path: target }), DEFAULT_CLEANUP_STEP_TIMEOUT_MS, `screenshot ${name}`);
         const relative = path.join("evidence", file);
         ctx.evidence.push(relative);
         return relative;
       },
     };
 
-    for (const scenario of selected) {
+    for (const [index, scenario] of selected.entries()) {
       out(`[smoke] ${scenario.id}: start`);
-      const steps = new Steps();
+      const cancel = createCancelGuard();
+      ctx.cancel = cancel;
+      fixtures.cancel = cancel;
+      const steps = new Steps(cancel);
       const section = {
         id: scenario.id,
         title: scenario.title,
@@ -247,23 +266,29 @@ async function main() {
         }
         section.preconditions =
           `native visible=${native.visible}, minimized=${native.minimized}, focused=${native.focused} (diagnostic); renderer painting`;
-        await scenario.run(ctx, steps);
+        const budgetMs = config.scenarioBudgetMs ?? scenario.budgetMs ?? DEFAULT_SCENARIO_BUDGET_MS;
+        const { result } = runWithBudget(scenario.run(ctx, steps), budgetMs, scenario.id, cancel);
+        await result;
         section.evidence = [...ctx.evidence];
       } catch (error) {
         section.status = scenarioStatusOf(error);
         section.reason = error.message;
         section.evidence = [...ctx.evidence];
       } finally {
-        // The scenario promise has fully settled here; cleanup cannot overlap it.
+        // The scenario either settled or was abandoned by its budget; the cancelled
+        // guard makes the abandoned code refuse its next step, fixture mutation and
+        // screenshot, so its late settle cannot mutate state behind this cleanup.
         const problems = [];
-        try {
-          await gate.setMode("pass");
-          await gate.releaseAll();
-          await gate.awaitSettlement();
-          await gate.uninstall();
-        } catch (error) {
-          problems.push(`save gate cleanup: ${error.message}`);
-        }
+        // Each gate step keeps its own bound and runs even when an earlier step
+        // failed: a hung page must never skip the uninstall that removes the gate.
+        problems.push(
+          ...await boundedSteps([
+            ["save gate: set mode to pass", () => gate.setMode("pass")],
+            ["save gate: release held saves", () => gate.releaseAll()],
+            ["save gate: wait for save settlement", () => gate.awaitSettlement()],
+            ["save gate: uninstall", () => gate.uninstall()],
+          ])
+        );
         if (ctx.dateInjectionUsed) {
           const restore = await restoreRealDate(page);
           if (!restore.ok) {
@@ -272,14 +297,14 @@ async function main() {
           ctx.dateInjectionUsed = false;
         }
         for (const cleanup of ctx.pageCleanup.splice(0)) {
-          try {
-            await cleanup.run();
-          } catch (error) {
-            problems.push(`${cleanup.name}: ${error.message}`);
-          }
+          problems.push(...await boundedSteps([[cleanup.name, cleanup.run]]));
         }
-        if (!(await closeLeftoverDialogs(page).catch(() => false))) {
-          problems.push("a plugin dialog stayed open after the scenario");
+        try {
+          if (!(await bounded(closeLeftoverDialogs(page), DEFAULT_CLEANUP_STEP_TIMEOUT_MS, "leftover dialog cleanup"))) {
+            problems.push("a plugin dialog stayed open after the scenario");
+          }
+        } catch (error) {
+          problems.push(`leftover dialog cleanup could not be confirmed: ${error.message}`);
         }
         section.cleanup = await fixtures.restore().catch((error) => ({ complete: false, problems: [error.message] }));
         try {
@@ -299,6 +324,27 @@ async function main() {
           };
         }
         out(`[smoke] ${scenario.id}: ${section.status} (cleanup ${section.cleanup.complete ? "ok" : "incomplete"})`);
+      }
+      // Unconfirmed cleanup means the page state is not trusted: never start the
+      // next scenario on top of it, and report the skipped ones as Blocked.
+      if (!section.cleanup.complete) {
+        const skipped = selected.slice(index + 1);
+        for (const remaining of skipped) {
+          sections.push({
+            id: remaining.id,
+            title: remaining.title,
+            status: "Blocked",
+            reason: "not started: cleanup of the previous scenario could not be confirmed",
+            steps: [],
+            evidence: [],
+            cleanup: null,
+          });
+        }
+        if (skipped.length) {
+          run.notes.push(`Scenarios skipped after unconfirmed cleanup: ${skipped.map((item) => item.id).join(", ")}.`);
+          out(`[smoke] stopping before ${skipped[0].id}: cleanup of ${scenario.id} could not be confirmed`);
+        }
+        break;
       }
     }
 

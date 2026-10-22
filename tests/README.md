@@ -57,8 +57,9 @@ Options:
 | `s4-reload-persistence` | CLI resolves the exact vault; reload preserves data/settings without duplicate registration |
 | `s5-date-refresh` | A reversible Date-only shim triggers countdown refresh without a save; timers keep running |
 | `s6-summary-geometry` | At actual sidebar widths of 600/320px, scrolling shows/hides the floating total; text clears the status bar, reserved space matches panel height, and the view fits the window |
+| `s7-form-busy` | A gate-held Add save freezes fields and the action button and persists once on release; a failed Edit save keeps the dialog open, unfrozen, with its error notice, and a retry persists once; icon refresh keeps the draft editable while only Save/Refresh freeze, and a dirty Cancel-discard writes nothing |
 
-S3 establishes draft/selection before saving; it checks fresh initial focus after reopening, not focus continuity through a disabled or closed modal. S6 widths are controlled layout setup, restored afterwards.
+S3 establishes draft/selection before saving; it checks fresh initial focus after reopening, not focus continuity through a disabled or closed modal. S6 widths are controlled layout setup, restored afterwards. S7 requires icon downloads to be enabled (`faviconProvider` is not `none`) and tolerates an offline icon outcome: the pass condition is the freeze/editability contract, not network success.
 
 Exit codes: **0** all Passed with complete cleanup; **1** at least one Failed; **2** Blocked or incomplete cleanup without failures; **3** configuration/harness error.
 
@@ -78,7 +79,7 @@ Never reset the vault, bulk-delete data or restore a backup as routine cleanup.
 ### Host notes and manual checks
 
 - Settings navigation uses `app.setting.open/close` as setup. A temporary marker on the verified vault's `app.setting.popout.win` proves popout ownership and is then removed. Tested controls use real input.
-- The save gate holds completion after the underlying write, not the disk write itself.
+- The save gate holds completion after the underlying write, not the disk write itself. `fail` mode rejects before the underlying write, so scenarios can drive a genuinely failed save that never reaches data.json.
 - Enter/arrow keydown delivery to number inputs was unreliable in the tested CDP environment. Native scenarios use blur; Enter remains covered by unit tests.
 - Still manual: desktop composition, third-party themes, editor-popout variants and mobile.
 - Desktop-only tooling causes documented Node API lint warnings. Electron probes and test instrumentation stay outside the production bundle.
