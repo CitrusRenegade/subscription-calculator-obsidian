@@ -45,6 +45,7 @@ Options:
 
 - `--list`: list scenario IDs; no configuration required.
 - `--scenario=<id[,id]>`: run selected scenarios.
+- `--scenario-budget=<ms>` / `SMOKE_NATIVE_SCENARIO_BUDGET`: optional wall-clock budget per scenario; an overrun reports Failed and the runner still runs cleanup.
 - `--demo-failure --demo-blocked`: add demonstrations that must report Failed and Blocked respectively, then clean up.
 
 ### Scenarios
