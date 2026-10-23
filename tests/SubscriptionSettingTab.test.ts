@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { App as ObsidianApp } from "obsidian";
+import type { BackupImportReport } from "../src/data/backup";
 import type SubscriptionCalculatorPlugin from "../src/main";
 import { SubscriptionSettingTab } from "../src/settings/SubscriptionSettingTab";
 import { createDefaultData } from "../src/data/defaultData";
@@ -25,7 +26,7 @@ function createPlugin() {
       updateSettings: vi.fn(async (mutation: (settings: typeof data.settings) => void) => mutation(data.settings)),
     },
     exportBackupJson: vi.fn(async () => '{"format":"backup"}'),
-    restoreBackupJson: vi.fn().mockResolvedValue({ subscriptions: { imported: 1, skipped: 0 }, customCurrencies: { imported: 0, skipped: 0 } }),
+    restoreBackupJson: vi.fn(async (_text: string, _confirmRestore: (report: BackupImportReport) => boolean) => ({ subscriptions: { imported: 1, skipped: 0 }, customCurrencies: { imported: 0, skipped: 0 } })),
   };
 }
 function setup(plugin = createPlugin()) {
@@ -127,6 +128,7 @@ describe("SubscriptionSettingTab", () => {
   });
   it("opens a detached Restore file chooser and updates controls after its selected file restores", async () => {
     const { render, tab, plugin } = setup(); const update = vi.spyOn(tab, "update");
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
     const chooserClick = vi.spyOn(HTMLInputElement.prototype, "click").mockImplementation(() => undefined);
     const button = render("Restore backup"); button.click();
     expect(chooserClick).toHaveBeenCalledOnce();
@@ -138,6 +140,9 @@ describe("SubscriptionSettingTab", () => {
     input.dispatchEvent(new Event("change"));
     await vi.waitFor(() => expect(update).toHaveBeenCalledOnce());
     expect(plugin.restoreBackupJson).toHaveBeenCalledOnce();
+    const preview: BackupImportReport = { subscriptions: { imported: 1, skipped: 0 }, customCurrencies: { imported: 0, skipped: 0 } };
+    expect(plugin.restoreBackupJson.mock.calls[0][1](preview)).toBe(true);
+    expect(confirm).not.toHaveBeenCalled();
     expect(button.disabled).toBe(false); expect(button.textContent).toBe("Restore JSON");
   });
 });

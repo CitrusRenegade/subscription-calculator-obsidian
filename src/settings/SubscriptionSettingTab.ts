@@ -276,16 +276,7 @@ export class SubscriptionSettingTab extends PluginSettingTab {
     try {
       const report = await this.plugin.restoreBackupJson(
         contents,
-        (preview) => {
-          const window = this.containerEl.ownerDocument.defaultView;
-          const message = [
-            "Restore this backup?",
-            "Replaces current settings, subscriptions, and custom currencies. It does not add or merge records.",
-            `Subscriptions: ${preview.subscriptions.imported} imported, ${preview.subscriptions.skipped} skipped.`,
-            `Custom currencies: ${preview.customCurrencies.imported} imported, ${preview.customCurrencies.skipped} skipped.`,
-          ].join("\n\n");
-          return window?.confirm(message) ?? false;
-        }
+        () => true
       );
       if (!report) return;
       new Notice(
