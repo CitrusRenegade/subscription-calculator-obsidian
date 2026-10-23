@@ -52,6 +52,26 @@ describe("bounded page evaluations", () => {
 });
 
 describe("scenario budget abort", () => {
+  it("keeps actual settlement pending after the budget until the abandoned action finishes", async () => {
+    let release;
+    const pendingAction = new Promise((resolve) => { release = resolve; });
+    const { result, settlement } = runWithBudget(pendingAction, 15, "sX-pending-action", createCancelGuard());
+    await expect(result).rejects.toBeInstanceOf(ScenarioTimeout);
+    await expect(bounded(settlement, 15, "scenario execution settlement")).rejects.toThrow(/timed out/);
+    release();
+    await expect(settlement).resolves.toEqual({ settled: true });
+  });
+
+  it("observes a late scenario failure as settlement without leaking its rejection", async () => {
+    let reject;
+    const action = new Promise((_, fail) => { reject = fail; });
+    const { result, settlement } = runWithBudget(action, 15, "sX-late-error", createCancelGuard());
+    await expect(result).rejects.toBeInstanceOf(ScenarioTimeout);
+    const error = new Error("late action failed");
+    reject(error);
+    await expect(settlement).resolves.toEqual({ settled: true, error });
+  });
+
   it("rejects with ScenarioTimeout and cancels the guard at expiry", async () => {
     const guard = createCancelGuard();
     const { result } = runWithBudget(new Promise(() => {}), 15, "sX-hung", guard);
@@ -76,6 +96,22 @@ describe("scenario budget abort", () => {
     const guard = createCancelGuard();
     const { result } = runWithBudget(Promise.resolve("done"), 5000, "sX-fast", guard);
     await expect(result).resolves.toBe("done");
+    expect(guard.cancelled).toBe(false);
+  });
+
+  it("keeps a fast winner active after its nominal budget elapses", async () => {
+    const guard = createCancelGuard();
+    const { result } = runWithBudget(Promise.resolve("done"), 15, "sX-fast-expiry", guard);
+    await expect(result).resolves.toBe("done");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(guard.cancelled).toBe(false);
+  });
+
+  it("does not cancel the guard when the scenario rejects before expiry", async () => {
+    const guard = createCancelGuard();
+    const { result } = runWithBudget(Promise.reject(new Error("scenario failed")), 15, "sX-rejected", guard);
+    await expect(result).rejects.toThrow("scenario failed");
+    await new Promise((resolve) => setTimeout(resolve, 30));
     expect(guard.cancelled).toBe(false);
   });
 

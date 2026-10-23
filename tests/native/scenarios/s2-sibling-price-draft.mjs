@@ -62,11 +62,10 @@ export const scenario = {
         name: "clear old-node marker",
         run: () => page.evaluate("(() => { delete window.__smokeOldDraftNode; })()"),
       });
-      await bounded(
-        cardB().locator(PRICE_INPUT).evaluate((el) => {
+      await ctx.effects.run(
+        () => cardB().locator(PRICE_INPUT).evaluate((el) => {
           window.__smokeOldDraftNode = el;
         }),
-        DEFAULT_EVAL_TIMEOUT_MS,
         "old-node marker probe"
       );
       await gate.releaseAll();

@@ -89,7 +89,7 @@ export const scenario = {
         DEFAULT_EVAL_TIMEOUT_MS,
         "pending-save focus probe"
       );
-      await ctx.screenshot("s3-pending-save");
+      await ctx.screenshot("s3-pending-save", settingsPage);
       // Freezing a focused input moves focus (native disabled behavior); the
       // meaningful editable-focus assertion happens on the editor after the update.
       return `focus during pending save on: ${focus.active} (symbol focused: ${focus.symbolHasFocus})`;

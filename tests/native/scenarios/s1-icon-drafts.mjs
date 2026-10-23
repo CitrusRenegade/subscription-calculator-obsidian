@@ -34,6 +34,7 @@ export const scenario = {
     });
     await s.do("Emoji mode shows the emoji field and accepts a draft", async () => {
       await modal.locator('select[aria-label="Icon"]').selectOption("emoji");
+      await modal.locator(".subscription-calculator-emoji-field").waitFor({ state: "visible" });
       s.expect(await modal.locator(".subscription-calculator-emoji-field").isVisible(), "emoji field must appear in Emoji mode");
       await modal.locator('input[aria-label="Emoji"]').fill("🎯");
       const hint = await modal.locator(".subscription-calculator-icon-field .subscription-calculator-form-hint").textContent();
@@ -41,10 +42,12 @@ export const scenario = {
     });
     await s.do("Currency mode hides the emoji field", async () => {
       await modal.locator('select[aria-label="Icon"]').selectOption("none");
+      await modal.locator(".subscription-calculator-emoji-field").waitFor({ state: "hidden" });
       s.expect(await modal.locator(".subscription-calculator-emoji-field").isHidden(), "emoji field must hide in Currency mode");
     });
     await s.do("returning to Emoji mode retains the draft", async () => {
       await modal.locator('select[aria-label="Icon"]').selectOption("emoji");
+      await modal.locator(".subscription-calculator-emoji-field").waitFor({ state: "visible" });
       s.expect((await modal.locator('input[aria-label="Emoji"]').inputValue()) === "🎯", "emoji draft must be retained");
     });
 

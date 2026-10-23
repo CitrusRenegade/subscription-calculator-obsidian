@@ -4,7 +4,7 @@
 // real panel height. Measurements are renderer evidence; screenshots are recorded
 // for human review and are not a blanket pass for every theme.
 import { setTimeout as sleep } from "node:timers/promises";
-import { readVaultData } from "../lib/probes.mjs";
+import { readVaultData, waitForKnownSaveData } from "../lib/probes.mjs";
 import { bounded, DEFAULT_EVAL_TIMEOUT_MS } from "../lib/limits.mjs";
 
 const geometryProbe = (position) => {
@@ -42,13 +42,14 @@ const geometryProbe = (position) => {
 
 /** Click the toolbar's Show disabled toggle and wait for the persisted flip. */
 async function waitForShowDisabled(config, expected, description) {
-  const deadline = Date.now() + 8000;
-  let current = await readVaultData(config);
-  while (current.data.settings.showDisabled !== expected && Date.now() < deadline) {
-    await sleep(150);
-    current = await readVaultData(config);
-  }
-  return current.data.settings.showDisabled === expected;
+  const settled = await waitForKnownSaveData(
+    config,
+    (data) => data.settings.showDisabled === expected,
+    8000,
+    `showDisabled=${expected}`,
+    `showDisabled:${description}`
+  );
+  return settled.data.settings.showDisabled === expected;
 }
 
 async function cycleShowDisabled(ctx, s) {
@@ -77,8 +78,19 @@ async function cycleShowDisabled(ctx, s) {
 async function measureAndAssert(ctx, s, label, position, visible = true) {
   const { page } = ctx;
   await s.do(`${label}: floating summary visibility invariant`, async () => {
-    await sleep(400); // let the rAF-driven layout update settle after any resize
-    const geometry = await bounded(page.evaluate(geometryProbe, position), DEFAULT_EVAL_TIMEOUT_MS, "summary geometry probe");
+    const deadline = Date.now() + 5000;
+    let previous = null;
+    let stableReads = 0;
+    let geometry = null;
+    while (Date.now() < deadline && stableReads < 3) {
+      geometry = await bounded(page.evaluate(geometryProbe, position), DEFAULT_EVAL_TIMEOUT_MS, "summary geometry probe");
+      const targetState = geometry?.expectedVisible === visible && geometry?.panelVisible === visible;
+      if (targetState && previous && sameGeometry(previous, geometry)) stableReads += 1;
+      else stableReads = 0;
+      previous = geometry;
+      if (stableReads < 3) await sleep(100);
+    }
+    s.expect(stableReads >= 3, `target summary geometry did not settle to three consecutive measurements within 5s (expected visible=${visible})`);
     s.expect(geometry !== null, "subscriptions view and floating summary must both exist");
     s.expect(geometry.view.left >= 0 && geometry.view.right <= geometry.viewport.w + 1,
       `view must fit in the viewport: ${JSON.stringify(geometry.view)}, viewport=${geometry.viewport.w}`);
@@ -109,6 +121,22 @@ async function measureAndAssert(ctx, s, label, position, visible = true) {
   });
 }
 
+function sameGeometry(a, b) {
+  if (!a || !b || a.panelVisible !== b.panelVisible || a.expectedVisible !== b.expectedVisible) return false;
+  const values = [
+    [a.panel, b.panel, ["top", "bottom", "left", "right", "height"]],
+    [a.view, b.view, ["top", "bottom", "left", "right", "height"]],
+    [a.sentinel, b.sentinel, ["top", "bottom", "left", "right", "height"]],
+    [a.statusBar, b.statusBar, ["top", "bottom", "left", "right", "height"]],
+  ];
+  return values.every(([left, right, keys]) => {
+    if (left === null || right === null) return left === right;
+    return keys.every((key) => Math.abs(left[key] - right[key]) <= 0.5);
+  }) && Math.abs(a.sheetHeight - b.sheetHeight) <= 0.5 &&
+    Math.abs(a.contentBottom - b.contentBottom) <= 0.5 &&
+    a.viewport.w === b.viewport.w && a.viewport.h === b.viewport.h && a.inset === b.inset;
+}
+
 async function scrollView(page, bottom) {
   const view = page.locator('.view-content.subscription-calculator-view');
   await view.hover({ position: { x: 20, y: 20 } });
@@ -136,13 +164,13 @@ async function checkBothStates(ctx, s, label) {
   await scrollView(ctx.page, false);
 }
 
-async function resizeSidebar(page, width) {
+async function resizeSidebar(ctx, width) {
+  const { page } = ctx;
   const sidebar = page.locator('.workspace-split.mod-right-split');
   // Controlled layout setup, like viewport emulation: production observers and
   // layout run normally. This scenario tests plugin geometry, not host resizing.
-  await bounded(
-    sidebar.evaluate((element, value) => { element.style.width = `${value}px`; }, width),
-    DEFAULT_EVAL_TIMEOUT_MS,
+  await ctx.effects.run(
+    () => sidebar.evaluate((element, value) => { element.style.width = `${value}px`; }, width),
     "sidebar resize probe"
   );
   for (let attempt = 0; attempt < 30; attempt++) {
@@ -175,9 +203,9 @@ export const scenario = {
     // below its minimum width can clip the sidebar and gives false narrow evidence.
     ctx.pageCleanup.push({
       name: "restore sidebar width",
-      run: () => resizeSidebar(page, originalSidebar.width),
+      run: () => resizeSidebar(ctx, originalSidebar.width),
     });
-    await s.do("resize the actual sidebar to wide (600px)", () => resizeSidebar(page, 600));
+    await s.do("resize the actual sidebar to wide (600px)", () => resizeSidebar(ctx, 600));
 
     await s.do("create bounded suite fixtures until the static total is below the native view", async () => {
       await scrollView(page, false);
@@ -193,10 +221,10 @@ export const scenario = {
     await s.do("controls usable at wide width", () => cycleShowDisabled(ctx, s));
     await checkBothStates(ctx, s, "wide (600px sidebar)");
 
-    await s.do("resize the actual sidebar to narrow (320px)", () => resizeSidebar(page, 320));
+    await s.do("resize the actual sidebar to narrow (320px)", () => resizeSidebar(ctx, 320));
     await s.do("controls usable at narrow width", () => cycleShowDisabled(ctx, s));
     await checkBothStates(ctx, s, "narrow (320px sidebar)");
 
-    await s.do("restore the original sidebar width", () => resizeSidebar(page, originalSidebar.width));
+    await s.do("restore the original sidebar width", () => resizeSidebar(ctx, originalSidebar.width));
   },
 };

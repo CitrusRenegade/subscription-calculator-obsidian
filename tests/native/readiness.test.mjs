@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { JSDOM } from "jsdom";
 import { Fixtures } from "./lib/fixtures.mjs";
-import { ScenarioBlocked } from "./lib/steps.mjs";
+import { ScenarioBlocked, StepFailure, requirePrecondition, scenarioStatusOf } from "./lib/steps.mjs";
 import { getReadinessProblems } from "./lib/readiness.mjs";
 
 const readyBackgroundWindow = {
@@ -10,6 +10,17 @@ const readyBackgroundWindow = {
 };
 
 describe("native smoke readiness", () => {
+  it("classifies a timed-out readiness probe as Blocked while post-ready assertions stay Failed", async () => {
+    let error;
+    try {
+      await requirePrecondition("renderer readiness", () => Promise.reject(new Error("probe timed out")));
+    } catch (caught) {
+      error = caught;
+    }
+    expect(scenarioStatusOf(error)).toBe("Blocked");
+    expect(scenarioStatusOf(new StepFailure("assertion failed after readiness"))).toBe("Failed");
+  });
+
   it("allows a visible, painting renderer when another app owns native foreground focus", () => {
     expect(getReadinessProblems(readyBackgroundWindow)).toEqual([]);
   });
@@ -87,5 +98,22 @@ describe("post-abort fixture guard", () => {
     const fixtures = new Fixtures({}, {});
     fixtures.cancel = { cancelled: true };
     await expect(fixtures.restore()).resolves.toEqual({ complete: true, problems: [] });
+  });
+
+  it("keeps a late continuation from mutating after restore starts", async () => {
+    const fixtures = new Fixtures({}, {}, { cancelled: false });
+    let release;
+    let mutations = 0;
+    const pending = new Promise((resolve) => { release = resolve; });
+    const scenarioContinuation = (async () => {
+      await fixtures.mutate(() => pending);
+      await fixtures.mutate(() => { mutations += 1; });
+    })();
+    await Promise.resolve();
+    const restore = fixtures.restore();
+    release();
+    await expect(scenarioContinuation).rejects.toThrow(/cleanup started/);
+    await expect(restore).resolves.toMatchObject({ complete: true });
+    expect(mutations).toBe(0);
   });
 });

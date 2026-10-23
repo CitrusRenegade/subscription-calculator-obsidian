@@ -4,14 +4,26 @@
 // ERROR (harness could not run scenarios at all).
 
 export function formatRunHeader(run) {
+  const revision = run.revision.revision ?? "revision unavailable";
+  const dirtyState = run.revision.dirtyFiles === null || run.revision.dirtyFiles === undefined
+    ? "dirty state unknown"
+    : run.revision.dirtyFiles === 0
+      ? "clean tree"
+      : `${run.revision.dirtyFiles} uncommitted files`;
+  const artifactState = run.artifact.matchesRepoBuild === true
+    ? "vault install matches repo build"
+    : run.artifact.matchesRepoBuild === false
+      ? "vault install differs from repo build"
+      : "artifact comparison unavailable";
+  const mainHash = run.artifact.installed?.["main.js"] ?? "unavailable";
   const lines = [
     `# Native smoke report — ${run.id}`,
     "",
     `- **Verdict:** ${run.verdict}`,
     `- **Target:** vault \`${run.config.vaultName}\` at \`${run.config.vaultPath}\`, plugin \`${run.config.pluginId}\``,
     `- **Obsidian:** ${run.versions.app ?? "unknown"} · Plugin manifest: ${run.versions.plugin ?? "unknown"}`,
-    `- **Candidate revision:** ${run.revision.revision ?? "unknown"}${run.revision.dirtyFiles ? ` (${run.revision.dirtyFiles} uncommitted files)` : " (clean tree)"}`,
-    `- **Artifact:** ${run.artifact.matchesRepoBuild ? "vault install matches repo build" : "vault install DIFFERS from repo build"} · main.js sha256 \`${run.artifact.installed["main.js"] ?? "missing"}\``,
+    `- **Candidate revision:** ${revision} (${dirtyState})`,
+    `- **Artifact:** ${artifactState} · main.js sha256 \`${mainHash}\``,
     `- **Window:** ${run.window.line}`,
     `- **Renderer readiness:** ${run.readiness.line}`,
     "",

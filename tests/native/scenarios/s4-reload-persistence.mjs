@@ -51,9 +51,8 @@ export const scenario = {
       name: "clear plugin-instance marker",
       run: () => page.evaluate("(() => { delete window.__smokePluginRef; })()"),
     });
-    await bounded(
-      page.evaluate("(() => { window.__smokePluginRef = app.plugins.plugins['subscription-calculator']; })()"),
-      DEFAULT_EVAL_TIMEOUT_MS,
+    await ctx.effects.run(
+      () => page.evaluate("(() => { window.__smokePluginRef = app.plugins.plugins['subscription-calculator']; })()"),
       "plugin instance marker probe"
     );
     const persisted = await waitForVaultData(

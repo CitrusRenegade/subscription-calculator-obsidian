@@ -29,6 +29,16 @@ export function scenarioStatusOf(error) {
   return "Failed";
 }
 
+/** Convert a bounded environmental probe failure into a precondition Blocked. */
+export async function requirePrecondition(description, probe) {
+  try {
+    return await probe();
+  } catch (error) {
+    if (error instanceof ScenarioBlocked) throw error;
+    throw new ScenarioBlocked(`${description} could not be confirmed: ${error.message}`);
+  }
+}
+
 /** Ordered step log for the report; `expect` failures abort the scenario. */
 export class Steps {
   constructor(cancel = null) {

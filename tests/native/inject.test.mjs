@@ -4,7 +4,8 @@
 // verified without a live Obsidian renderer.
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { JSDOM } from "jsdom";
-import { SaveGate, SAVE_GATE_FAIL_MESSAGE } from "./lib/inject.mjs";
+import { installFixedDate, restoreRealDate, SaveGate, SAVE_GATE_FAIL_MESSAGE } from "./lib/inject.mjs";
+import { RawEffectLedger } from "./lib/limits.mjs";
 
 const PLUGIN_ID = "subscription-calculator";
 
@@ -171,6 +172,40 @@ describe("save gate ownership", () => {
     await expect(instance.savePluginData()).resolves.toBe("saved");
     await expect(gate.uninstall()).resolves.toMatchObject({ ok: true, calls: 2 });
     expect(instance.savePluginData).toBe(original);
+  });
+});
+
+describe("raw Date injection effects", () => {
+  it("tracks late install and timed-out restore until cleanup is verified", async () => {
+    let resolveInstall;
+    let resolveRestore;
+    let fixedDateInstalled = false;
+    const install = new Promise((resolve) => { resolveInstall = resolve; }).then((result) => {
+      fixedDateInstalled = true;
+      return result;
+    });
+    const restore = new Promise((resolve) => { resolveRestore = resolve; }).then((result) => {
+      fixedDateInstalled = false;
+      return result;
+    });
+    let evaluations = 0;
+    const page = { isClosed: () => false, evaluate: () => (++evaluations === 1 ? install : restore) };
+    const effects = new RawEffectLedger();
+
+    await expect(installFixedDate(page, 123, effects, 20)).resolves.toMatchObject({ ok: false });
+    expect(effects.snapshot()).toContainEqual({ label: "Date injection install", settled: false, timedOut: true });
+    resolveInstall({ ok: true });
+    await effects.waitForSettlement(100);
+    expect(fixedDateInstalled).toBe(true);
+
+    await expect(restoreRealDate(page, effects, 20)).resolves.toMatchObject({ ok: false });
+    const unresolvedBeforeLateRestore = await effects.waitForSettlement(20);
+    expect(unresolvedBeforeLateRestore).toEqual(["Date injection restore"]);
+    const cleanupWasIncomplete = unresolvedBeforeLateRestore.length > 0;
+    resolveRestore({ ok: true });
+    await effects.waitForSettlement(100);
+    expect(fixedDateInstalled).toBe(false);
+    expect(cleanupWasIncomplete).toBe(true);
   });
 });
 

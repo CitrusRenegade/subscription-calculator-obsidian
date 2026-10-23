@@ -24,11 +24,21 @@ const targetState = (pluginId) => {
   };
 };
 
+/** Close only the CDP attachment; report a bounded timeout instead of hiding it. */
+export function closeCdpAttachment(browser, timeoutMs = 5000) {
+  const close = Promise.resolve().then(() => browser.close());
+  close.catch(() => undefined); // consume a late rejection if the timeout wins
+  return bounded(close, timeoutMs, "CDP disconnect").then(
+    () => ({ closed: true, timedOut: false }),
+    (error) => ({ closed: false, timedOut: /timed out/.test(error.message), error: error.message })
+  );
+}
+
 /**
  * Attach to a running Obsidian without closing its windows on disconnect.
  * playwrightModule is the loaded `playwright` module from project dependencies.
  */
-export async function connectSmoke({ endpoint, vaultPath, pluginId, playwrightModule, discoveryTimeoutMs = 10000 }) {
+export async function connectSmoke({ endpoint, vaultPath, pluginId, playwrightModule, discoveryTimeoutMs = 10000, disconnectTimeoutMs = 5000 }) {
   if (!endpoint || !pluginId) throw new Error("CDP endpoint and plugin ID are required");
   if (!playwrightModule?.chromium?.connectOverCDP) throw new Error("A loaded Playwright module is required");
   const target = normalizedPath(vaultPath);
@@ -39,8 +49,13 @@ export async function connectSmoke({ endpoint, vaultPath, pluginId, playwrightMo
   } catch (cause) {
     throw new Error(`Cannot connect to Obsidian at ${endpoint}: ${cause.message}`, { cause });
   }
-  const disconnect = () =>
-    bounded(Promise.resolve().then(() => browser.close()), 5000, "CDP disconnect").catch(() => undefined);
+  let disconnectPromise;
+  const disconnect = () => {
+    if (!disconnectPromise) {
+      disconnectPromise = closeCdpAttachment(browser, disconnectTimeoutMs);
+    }
+    return disconnectPromise;
+  };
 
   try {
     const pages = browser.contexts().flatMap((context) => context.pages());
@@ -69,7 +84,8 @@ export async function connectSmoke({ endpoint, vaultPath, pluginId, playwrightMo
     if (!matches[0].state.pluginLoaded) throw new Error(`Plugin ${pluginId} is not loaded in ${vaultPath}`);
     return { browser, page: matches[0].page, disconnect };
   } catch (error) {
-    await disconnect();
+    const closeStatus = await disconnect();
+    if (!closeStatus.closed) error.disconnectStatus = closeStatus;
     throw error;
   }
 }

@@ -21,7 +21,7 @@
 // The observed `app` warnings are
 // inherent to test probes and documented in tests/README.md.
 import { setTimeout as sleep } from "node:timers/promises";
-import { bounded, DEFAULT_EVAL_TIMEOUT_MS } from "./limits.mjs";
+import { bounded, DEFAULT_EVAL_TIMEOUT_MS, RawEffectLedger } from "./limits.mjs";
 
 /** Rejection message of the gate's "fail" mode; see the header note on the page copy. */
 export const SAVE_GATE_FAIL_MESSAGE = "smoke save gate rejected this save (fail mode)";
@@ -160,7 +160,7 @@ const restoreRealDateProbe = () => {
 };
 
 export class SaveGate {
-  constructor(page, log = () => {}, { evalTimeoutMs = DEFAULT_EVAL_TIMEOUT_MS } = {}) {
+  constructor(page, log = () => {}, { evalTimeoutMs = DEFAULT_EVAL_TIMEOUT_MS, effects = new RawEffectLedger() } = {}) {
     this.page = page;
     this.log = log;
     this.installed = false;
@@ -169,14 +169,15 @@ export class SaveGate {
     // must never mean "nothing to clean up" once an install was attempted.
     this.installAttempted = false;
     this.evalTimeoutMs = evalTimeoutMs;
+    this.effects = effects;
   }
 
   async install(mode = "pass") {
     this.installAttempted = true;
-    const result = await bounded(
-      this.page.evaluate(installGate, { mode, failMessage: SAVE_GATE_FAIL_MESSAGE }),
-      this.evalTimeoutMs,
-      "save gate install"
+    const result = await this.effects.run(
+      () => this.page.evaluate(installGate, { mode, failMessage: SAVE_GATE_FAIL_MESSAGE }),
+      "save gate install",
+      this.evalTimeoutMs
     );
     if (!result.ok) throw new Error(`Cannot install save gate: ${result.error}`);
     this.installed = true;
@@ -208,27 +209,27 @@ export class SaveGate {
   async setMode(mode) {
     if (!this.installed && !this.installAttempted) return;
     // The gate state may be absent when a lost install response never applied it.
-    await bounded(
-      this.page.evaluate((value) => {
+    await this.effects.run(
+      () => this.page.evaluate((value) => {
         const state = window.__subcalcSmokeGate;
         if (state) state.mode = value;
       }, mode),
-      this.evalTimeoutMs,
-      "save gate mode switch"
+      "save gate mode switch",
+      this.evalTimeoutMs
     );
   }
 
   async releaseAll() {
     if (!this.installed && !this.installAttempted) return;
-    await bounded(
-      this.page.evaluate(() => {
+    await this.effects.run(
+      () => this.page.evaluate(() => {
         const state = window.__subcalcSmokeGate;
         if (!state) return;
         for (const release of state.pending.splice(0)) release();
         state.mode = "pass";
       }),
-      this.evalTimeoutMs,
-      "save gate release"
+      "save gate release",
+      this.evalTimeoutMs
     );
   }
 
@@ -261,7 +262,7 @@ export class SaveGate {
   /** Throws on failed restore; the gate stays installed so cleanup can retry. */
   async uninstall() {
     if (!this.installed && !this.installAttempted) return;
-    const result = await bounded(this.page.evaluate(uninstallGate), this.evalTimeoutMs, "save gate uninstall").catch(
+    const result = await this.effects.run(() => this.page.evaluate(uninstallGate), "save gate uninstall", this.evalTimeoutMs).catch(
       (error) => ({ ok: false, error: String(error) })
     );
     this.log(`save gate uninstalled (${JSON.stringify(result)})`);
@@ -272,16 +273,16 @@ export class SaveGate {
 }
 
 /** Install the reversible fixed-Date shim; repeat-safe on the same page. */
-export async function installFixedDate(page, injectedMs) {
-  return bounded(page.evaluate(installFixedDateProbe, injectedMs), DEFAULT_EVAL_TIMEOUT_MS, "Date injection install").catch(
+export async function installFixedDate(page, injectedMs, effects = new RawEffectLedger(), timeoutMs = DEFAULT_EVAL_TIMEOUT_MS) {
+  return effects.run(() => page.evaluate(installFixedDateProbe, injectedMs), "Date injection install", timeoutMs).catch(
     (error) => ({ ok: false, error: String(error) })
   );
 }
 
 /** Restore the original Date and verify the identity/behavior is genuinely back. */
-export async function restoreRealDate(page) {
+export async function restoreRealDate(page, effects = new RawEffectLedger(), timeoutMs = DEFAULT_EVAL_TIMEOUT_MS) {
   if (page.isClosed?.()) return { ok: false, error: "page closed" };
-  return bounded(page.evaluate(restoreRealDateProbe), DEFAULT_EVAL_TIMEOUT_MS, "Date injection restore").catch((error) => ({
+  return effects.run(() => page.evaluate(restoreRealDateProbe), "Date injection restore", timeoutMs).catch((error) => ({
     ok: false,
     error: String(error),
   }));

@@ -18,9 +18,9 @@ For shuffled tests, run the typecheck first, then `npx vitest run --sequence.shu
 
 ## Native smoke
 
-The runner checks the exact vault and loaded plugin, records versions, revision and artifact hashes, and writes `report.md` plus `evidence/*.png` outside the repository.
+The runner checks the exact vault and loaded plugin, records versions, revision and artifact hashes, and writes `report.md` plus `evidence/*.png` outside the repository. If a probe cannot finish, the report marks the revision, dirty state or artifact comparison unavailable instead of inferring a clean tree or a mismatch. If CDP close times out, the runner writes the report before forcing its already-decided exit code.
 
-Requirements: a visible, unminimized test window and a painting renderer. OS foreground focus is diagnostic; focus-sensitive steps check the actual input. Renderer screenshots do not prove desktop exposure through overlapping windows.
+Requirements: a visible, unminimized test window and a painting renderer. OS foreground focus is diagnostic; focus-sensitive steps check the actual input. A native-window or renderer-readiness timeout blocks that scenario before its first assertion; failures after readiness remain Failed. Renderer screenshots do not prove desktop exposure through overlapping windows.
 
 ### Configuration and execution
 
@@ -56,17 +56,19 @@ Options:
 | `s2-sibling-price-draft` | Saving one card preserves another editor's draft and focus; click-away commits once |
 | `s3-currency-save-focus` | Pending save locks fields/buttons and ignores typing; save persists once, closes, and reopens editable |
 | `s4-reload-persistence` | CLI resolves the exact vault; reload preserves data/settings without duplicate registration |
-| `s5-date-refresh` | A reversible Date-only shim triggers countdown refresh without a save; timers keep running |
-| `s6-summary-geometry` | At actual sidebar widths of 600/320px, scrolling shows/hides the floating total; text clears the status bar, reserved space matches panel height, and the view fits the window |
+| `s5-date-refresh` | With a distinct visible main-area leaf and no local-date rollover, a reversible Date-only shim triggers countdown refresh without a save; timers keep running |
+| `s6-summary-geometry` | At actual sidebar widths of 600/320px, scrolling shows/hides the floating total; stable measurements verify text clears the status bar, reserved space matches panel height, and the view fits the window |
 | `s7-form-busy` | A gate-held Add save freezes fields and the action button and persists once on release; a failed Edit save keeps the dialog open, unfrozen, with its error notice, and a retry persists once; icon refresh keeps the draft editable while only Save/Refresh freeze, and a dirty Cancel-discard writes nothing |
 
-S3 establishes draft/selection before saving; it checks fresh initial focus after reopening, not focus continuity through a disabled or closed modal. S6 widths are controlled layout setup, restored afterwards. S7 requires icon downloads to be enabled (`faviconProvider` is not `none`) and tolerates an offline icon outcome: the pass condition is the freeze/editability contract, not network success.
+S3 establishes draft/selection before saving; it checks fresh initial focus after reopening, not focus continuity through a disabled or closed modal. S6 widths are controlled layout setup, restored afterwards. S7 requires icon downloads to be enabled (`faviconProvider` is not `none`) and tolerates an offline icon outcome: the pass condition is the freeze/editability contract, not network success. S5 reports Blocked when no distinct or activatable alternate leaf exists, and Failed when the ribbon click or the return to the subscriptions view itself fails.
 
 Exit codes: **0** all Passed with complete cleanup; **1** at least one Failed; **2** Blocked or incomplete cleanup without failures; **3** configuration/harness error.
 
 ### Cleanup and recovery
 
 Native tests create only identified `SMOKE` fixtures through the UI. They record settings before changes and restore fixtures, settings, sidebar width, Date and runtime instrumentation. Headless probes do not touch vault data.
+
+Each scenario records a pre-scenario ownership baseline. A plugin dialog already open on the main page blocks that scenario and is never touched; a settings popout that this run did not open is never adopted, cleaned, or closed — scenarios that need settings are Blocked while it is open, and the runner closes only a settings window it opened itself. Dialog cleanup passes are bounded, tracked, and fenced: an overrunning pass is aborted at its next action boundary and settled before fixture restoration starts. When dialog state cannot be confirmed, fixture restoration is skipped, registered fixture/settings intents and persisted residue are reported, cleanup stays incomplete, and later scenarios are Blocked.
 
 After interruption:
 
@@ -79,7 +81,7 @@ Never reset the vault, bulk-delete data or restore a backup as routine cleanup.
 
 ### Host notes and manual checks
 
-- Settings navigation uses `app.setting.open/close` as setup. A temporary marker on the verified vault's `app.setting.popout.win` proves popout ownership and is then removed. Tested controls use real input.
+- Settings navigation uses `app.setting.open/close` as setup. A temporary marker on the verified vault's `app.setting.popout.win` proves popout ownership and is then removed. Dialog cleanup and screenshots may use only the settings popout the run opened itself (verified by that marker); pre-existing popouts and unrelated pages are left untouched. Tested controls use real input.
 - The save gate holds completion after the underlying write, not the disk write itself. `fail` mode rejects before the underlying write, so scenarios can drive a genuinely failed save that never reaches data.json.
 - Enter/arrow keydown delivery to number inputs was unreliable in the tested CDP environment. Native scenarios use blur; Enter remains covered by unit tests.
 - Still manual: desktop composition, third-party themes, editor-popout variants and mobile.

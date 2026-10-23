@@ -17,18 +17,20 @@ import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { REPO_ROOT, resolveConfig, parseArgs } from "./lib/config.mjs";
 import { connectSmoke, loadPlaywright } from "./lib/connect.mjs";
 import { SaveGate, restoreRealDate } from "./lib/inject.mjs";
 import { Fixtures } from "./lib/fixtures.mjs";
 import { getReadinessProblems } from "./lib/readiness.mjs";
-import { ScenarioBlocked, ScenarioTimeout, scenarioStatusOf, Steps } from "./lib/steps.mjs";
+import { ScenarioBlocked, ScenarioTimeout, requirePrecondition, scenarioStatusOf, Steps } from "./lib/steps.mjs";
 import {
   bounded,
   boundedSteps,
   createCancelGuard,
   DEFAULT_CLEANUP_STEP_TIMEOUT_MS,
   DEFAULT_SCENARIO_BUDGET_MS,
+  RawEffectLedger,
   runWithBudget,
 } from "./lib/limits.mjs";
 import {
@@ -55,6 +57,7 @@ const ALL_SCENARIOS = [s1, s2, s3, s4, s5, s6, s7];
 
 const out = (message) => proc.stdout.write(`${message}\n`);
 const err = (message) => proc.stderr.write(`${message}\n`);
+const localDateKey = (date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
 
 /** Discover the Claude-cache devkit helper; other installs pass --placement-helper. */
 async function resolvePlacementHelper(flag) {
@@ -73,28 +76,159 @@ async function resolvePlacementHelper(flag) {
   return null;
 }
 
-/** Cleanup-grade: close plugin dialogs a failed scenario may have left open. */
-async function closeLeftoverDialogs(page) {
+/**
+ * Cleanup-grade: close plugin dialogs a failed scenario may have left open.
+ * `signal` fences the loop at every async/action boundary once its cleanup budget
+ * has expired; an already dispatched click cannot be cancelled, but nothing new
+ * is dispatched after the abort.
+ */
+export async function closeLeftoverDialogs(page, { signal } = {}) {
+  const fenced = () => {
+    if (signal?.aborted) throw new Error("leftover dialog cleanup was aborted after its cleanup budget expired");
+  };
+  fenced();
+  if (page.isClosed()) return true;
   for (let i = 0; i < 5; i++) {
+    fenced();
     const modal = page.locator(".modal .subscription-calculator-modal");
-    if (!(await modal.isVisible().catch(() => false))) return true;
+    if (!(await modal.isVisible())) return true;
+    fenced();
     const confirm = page.locator(".subscription-calculator-discard-actions");
-    if (await confirm.isVisible().catch(() => false)) {
+    if (await confirm.isVisible()) {
       const discard = confirm.getByRole("button", { name: /^Discard changes$/ }).first();
       const cancel = confirm.getByRole("button", { name: /^(Cancel|Keep editing)$/ }).first();
       if (await discard.isVisible().catch(() => false)) {
+        fenced();
         await discard.click().catch(() => undefined);
       } else if (await cancel.isVisible().catch(() => false)) {
+        fenced();
         await cancel.click().catch(() => undefined);
       } else {
+        fenced();
         await page.keyboard.press("Escape").catch(() => undefined);
       }
     } else {
+      fenced();
       await page.keyboard.press("Escape").catch(() => undefined);
     }
     await sleep(350);
   }
-  return !(await page.locator(".modal .subscription-calculator-modal").isVisible().catch(() => false));
+  fenced();
+  if (page.isClosed()) return true;
+  return !(await page.locator(".modal .subscription-calculator-modal").isVisible());
+}
+
+export function blockedSectionsAfterCleanupFailure(remaining, previousId) {
+  return remaining.map((scenario) => ({
+    id: scenario.id,
+    title: scenario.title,
+    status: "Blocked",
+    reason: `not started: cleanup of the previous scenario (${previousId}) could not be confirmed`,
+    steps: [],
+    evidence: [],
+    cleanup: null,
+  }));
+}
+
+/**
+ * One dialog-cleanup pass whose original loop is retained in the effect ledger.
+ * The pass is raced against timeoutMs; on expiry its loop is fenced and its
+ * settlement is awaited before the caller may let any other UI owner act on the
+ * same dialogs. Returns true only when the pass settled and confirmed that no
+ * plugin dialog remains; every other outcome reports a problem.
+ */
+export async function gatedDialogCleanup(page, label, { effects, problems, timeoutMs = DEFAULT_CLEANUP_STEP_TIMEOUT_MS }) {
+  const abort = new AbortController();
+  const operation = closeLeftoverDialogs(page, { signal: abort.signal }).then(
+    (closed) => closed,
+    (error) => {
+      problems.push(`${label} could not be confirmed: ${error.message}`);
+      return null;
+    }
+  );
+  const entry = effects.track(operation, label);
+  let confirmed;
+  try {
+    confirmed = await effects.wait(entry, timeoutMs, label);
+  } catch (error) {
+    // The bound expired, not the loop. Fence it and settle the retained original
+    // promise before any other cleanup owner may act.
+    abort.abort();
+    problems.push(`${label} could not be confirmed: ${error.message}`);
+    try {
+      confirmed = await bounded(entry.promise, timeoutMs, `${label} settlement`);
+    } catch (settleError) {
+      problems.push(`${label} settlement could not be confirmed: ${settleError.message}`);
+      return false;
+    }
+  }
+  if (confirmed !== true) {
+    problems.push(
+      confirmed === false
+        ? `a plugin dialog stayed open (${label})`
+        : `${label} left dialog closure unconfirmed`
+    );
+    return false;
+  }
+  return true;
+}
+
+/** Fixture/settings intents whose registered restoration could not run. */
+export function pendingFixtureIntentProblems(fixtures) {
+  const problems = [];
+  for (const subscription of fixtures.createdSubscriptions) {
+    problems.push(`registered fixture subscription "${subscription.name}" was not removed; remove it through the UI`);
+  }
+  for (const currency of fixtures.createdCurrencies) {
+    problems.push(`registered fixture custom currency "${currency.label}" was not removed; remove it through the UI`);
+  }
+  for (const change of fixtures.settingChanges) {
+    problems.push(`setting ${change.name} may still be ${change.to}; restore ${change.key} to ${change.from}`);
+  }
+  if (fixtures.settingsPage && !fixtures.settingsPage.isClosed()) {
+    problems.push("the settings window opened by this run is still open");
+  }
+  if (fixtures.viewWasOpen === false) {
+    problems.push("the subscriptions view opened by this run is still open");
+  }
+  return problems;
+}
+
+/**
+ * Dialog/window cleanup and gated fixture restoration for one finished scenario.
+ * Restoration UI starts only after the dialog passes settle with a confirmed safe
+ * state; otherwise registered intents are reported, restoration is skipped, and
+ * the returned cleanup stays incomplete so later scenarios are blocked. Only the
+ * suite-owned settings page is cleaned or closed: a discovered pre-existing
+ * popout is never adopted (ownership baseline).
+ */
+export async function settleDialogsAndRestore({
+  page,
+  fixtures,
+  effects,
+  baseline,
+  problems,
+  timeoutMs = DEFAULT_CLEANUP_STEP_TIMEOUT_MS,
+}) {
+  const observed = baseline ?? { inspectable: false };
+  let dialogStateConfirmed = observed.inspectable === true;
+  if (!dialogStateConfirmed) {
+    problems.push("pre-scenario dialog/window state was not inspectable; dialog cleanup and fixture restoration skipped");
+  } else if (observed.mainPluginModal === true) {
+    problems.push("a plugin dialog existed on the main page before the scenario; it was left untouched");
+    dialogStateConfirmed = false;
+  } else {
+    dialogStateConfirmed = await gatedDialogCleanup(page, "main page dialog cleanup", { effects, problems, timeoutMs });
+    const settingsPage = fixtures.settingsPage;
+    if (dialogStateConfirmed && settingsPage && !settingsPage.isClosed()) {
+      dialogStateConfirmed = await gatedDialogCleanup(settingsPage, "settings popout dialog cleanup", { effects, problems, timeoutMs });
+    }
+  }
+  if (!dialogStateConfirmed) {
+    problems.push(...pendingFixtureIntentProblems(fixtures));
+    return { cleanup: { complete: false } };
+  }
+  return { cleanup: await fixtures.restore().catch((error) => ({ complete: false, problems: [error.message] })) };
 }
 
 /** Obsidian version from the CDP /json/version user agent (no navigator probes). */
@@ -142,8 +276,8 @@ async function main() {
     id: runId,
     config,
     versions: {},
-    revision: {},
-    artifact: { installed: {}, matchesRepoBuild: false },
+    revision: { revision: null, dirtyFiles: null },
+    artifact: { installed: {}, matchesRepoBuild: null },
     window: { line: "not placed (--skipPlace)" },
     readiness: { line: "not checked" },
     cleanup: null,
@@ -151,6 +285,8 @@ async function main() {
   };
   const sections = [];
   let disconnect = null;
+  let disconnectStatus = null;
+  let forceExitAfterReport = false;
   let page = null;
   let harnessError = null;
 
@@ -174,7 +310,7 @@ async function main() {
     };
     run.revision = await readGitRevision(REPO_ROOT);
 
-    if (!artifact.matchesRepoBuild) {
+    if (artifact.matchesRepoBuild === false) {
       run.notes.push(
         "Vault install does not byte-match the repository build; results describe the vault artifact recorded above."
       );
@@ -201,42 +337,22 @@ async function main() {
       }
     }
 
-    const readiness = await waitForRenders(page);
+    let readiness;
+    try {
+      readiness = await waitForRenders(page);
+    } catch (error) {
+      readiness = { visible: false, rafAlive: false, error: error.message };
+    }
     run.readiness.line = readiness.visible && readiness.rafAlive
       ? "visible and painting (two distinct animation frames)"
-      : `NOT READY: visibility=${readiness.visible}, rafAlive=${readiness.rafAlive}`;
-
-    const gate = new SaveGate(page, (message) => run.notes.push(`[gate] ${message}`));
-    const fixtures = new Fixtures(page, config);
-    const ctx = {
-      page,
-      config,
-      run,
-      gate,
-      fixtures,
-      dateInjectionUsed: false,
-      evidence: [],
-      /** Per-scenario abort guard; replaced before each scenario starts. */
-      cancel: createCancelGuard(),
-      /** Registered per-scenario page-state cleanups; always run, success or failure. */
-      pageCleanup: [],
-      screenshot: async (name) => {
-        // An aborted scenario's late screenshot would mutate evidence after the abort.
-        if (ctx.cancel.cancelled) throw new ScenarioTimeout("scenario aborted; evidence screenshot skipped");
-        const file = `${name}.png`;
-        const target = path.join(evidenceDir, file);
-        await bounded(page.screenshot({ path: target }), DEFAULT_CLEANUP_STEP_TIMEOUT_MS, `screenshot ${name}`);
-        const relative = path.join("evidence", file);
-        ctx.evidence.push(relative);
-        return relative;
-      },
-    };
+      : `NOT READY: visibility=${readiness.visible}, rafAlive=${readiness.rafAlive}${readiness.error ? ` (${readiness.error})` : ""}`;
 
     for (const [index, scenario] of selected.entries()) {
       out(`[smoke] ${scenario.id}: start`);
       const cancel = createCancelGuard();
-      ctx.cancel = cancel;
-      fixtures.cancel = cancel;
+      const effects = new RawEffectLedger();
+      const fixtures = new Fixtures(page, config, cancel, effects);
+      const gate = new SaveGate(page, (message) => run.notes.push(`[gate] ${message}`), { effects });
       const steps = new Steps(cancel);
       const section = {
         id: scenario.id,
@@ -248,14 +364,58 @@ async function main() {
         cleanup: null,
       };
       sections.push(section);
-      ctx.evidence = [];
-      ctx.pageCleanup = [];
+      const ctx = {
+        page,
+        config,
+        run,
+        gate,
+        fixtures,
+        effects,
+        ownershipBaseline: null,
+        dateInjectionUsed: false,
+        localDateAtStart: scenario.id === "s5-date-refresh" ? localDateKey(new Date()) : null,
+        evidence: [],
+        cancel,
+        pageCleanup: [],
+        screenshot: async (name, targetPage = page) => {
+          if (cancel.cancelled) throw new ScenarioTimeout("scenario aborted; evidence screenshot skipped");
+          if (!targetPage || targetPage.isClosed()) throw new Error("evidence screenshot target is closed");
+          if (targetPage !== page && (await fixtures.findOwnedSettingsPopout()) !== targetPage) {
+            throw new Error("evidence screenshot target is not this vault's owned settings popout");
+          }
+          if (cancel.cancelled) throw new ScenarioTimeout("scenario aborted; evidence screenshot skipped");
+          const file = `${name}.png`;
+          const target = path.join(evidenceDir, file);
+          await bounded(targetPage.screenshot({ path: target }), DEFAULT_CLEANUP_STEP_TIMEOUT_MS, `screenshot ${name}`);
+          if (cancel.cancelled) throw new ScenarioTimeout("scenario aborted; evidence screenshot not recorded");
+          const relative = path.join("evidence", file);
+          ctx.evidence.push(relative);
+          return relative;
+        },
+      };
+      let scenarioSettlement = Promise.resolve({ settled: true });
       try {
+        // Ownership baseline before readiness preconditions and any scenario step:
+        // observed state is pre-existing and is never adopted, cleaned, or closed.
+        try {
+          ctx.ownershipBaseline = await fixtures.recordOwnershipBaseline();
+        } catch (error) {
+          ctx.ownershipBaseline = { inspectable: false, mainPluginModal: null, settingsPopout: null };
+          throw new ScenarioBlocked(`pre-scenario dialog/window baseline could not be recorded: ${error.message}`);
+        }
+        if (!ctx.ownershipBaseline.inspectable) {
+          throw new ScenarioBlocked("pre-scenario dialog/window state could not be inspected");
+        }
+        if (ctx.ownershipBaseline.mainPluginModal === true) {
+          throw new ScenarioBlocked("a plugin dialog was already open on the main page before this scenario; it was left untouched");
+        }
         // Preconditions gate every renderer scenario before its first step.
         // Native foreground is diagnostic only; scenario assertions verify the
         // specific DOM input focus they need. Nothing is activated to force focus.
-        const native = await getNativeWindowHandle(page);
-        const readinessNow = await waitForRenders(page);
+        const { native, readinessNow } = await requirePrecondition(
+          "native window or renderer readiness",
+          async () => ({ native: await getNativeWindowHandle(page), readinessNow: await waitForRenders(page) })
+        );
         const problems = getReadinessProblems({
           native,
           renderer: readinessNow,
@@ -267,7 +427,10 @@ async function main() {
         section.preconditions =
           `native visible=${native.visible}, minimized=${native.minimized}, focused=${native.focused} (diagnostic); renderer painting`;
         const budgetMs = config.scenarioBudgetMs ?? scenario.budgetMs ?? DEFAULT_SCENARIO_BUDGET_MS;
-        const { result } = runWithBudget(scenario.run(ctx, steps), budgetMs, scenario.id, cancel);
+        const scenarioRun = Promise.resolve().then(() => scenario.run(ctx, steps));
+        const budget = runWithBudget(scenarioRun, budgetMs, scenario.id, cancel);
+        scenarioSettlement = budget.settlement;
+        const { result } = budget;
         await result;
         section.evidence = [...ctx.evidence];
       } catch (error) {
@@ -276,9 +439,20 @@ async function main() {
         section.evidence = [...ctx.evidence];
       } finally {
         // The scenario either settled or was abandoned by its budget; the cancelled
-        // guard makes the abandoned code refuse its next step, fixture mutation and
-        // screenshot, so its late settle cannot mutate state behind this cleanup.
+        // guard blocks future fixture actions. A dispatched UI action cannot be
+        // cancelled, so wait for the scenario promise before cleanup and report any
+        // operation that remains in flight as unconfirmed.
         const problems = [];
+        try {
+          await bounded(scenarioSettlement, DEFAULT_CLEANUP_STEP_TIMEOUT_MS, "scenario execution settlement");
+        } catch (error) {
+          problems.push(`scenario execution remains in flight; late UI effects cannot be ruled out: ${error.message}`);
+        }
+        const lateScenarioEffects = await effects.waitForSettlement(DEFAULT_CLEANUP_STEP_TIMEOUT_MS, "scenario raw UI effects");
+        const scenarioEffectsUnresolved = lateScenarioEffects.length > 0;
+        if (scenarioEffectsUnresolved) {
+          problems.push(`scenario raw UI effects remain in flight; cleanup cannot be confirmed: ${lateScenarioEffects.join(", ")}`);
+        }
         // Each gate step keeps its own bound and runs even when an earlier step
         // failed: a hung page must never skip the uninstall that removes the gate.
         problems.push(
@@ -290,23 +464,38 @@ async function main() {
           ])
         );
         if (ctx.dateInjectionUsed) {
-          const restore = await restoreRealDate(page);
+          const restore = await restoreRealDate(page, effects);
           if (!restore.ok) {
             problems.push(`Date injection restore failed: ${restore.error}`);
           }
           ctx.dateInjectionUsed = false;
         }
         for (const cleanup of ctx.pageCleanup.splice(0)) {
-          problems.push(...await boundedSteps([[cleanup.name, cleanup.run]]));
+          problems.push(...await boundedSteps([[cleanup.name, () => effects.run(cleanup.run, cleanup.name, DEFAULT_CLEANUP_STEP_TIMEOUT_MS)]]));
         }
-        try {
-          if (!(await bounded(closeLeftoverDialogs(page), DEFAULT_CLEANUP_STEP_TIMEOUT_MS, "leftover dialog cleanup"))) {
-            problems.push("a plugin dialog stayed open after the scenario");
-          }
-        } catch (error) {
-          problems.push(`leftover dialog cleanup could not be confirmed: ${error.message}`);
+        // Dialog cleanup and fixture restoration behind a confirmed-safe gate: a
+        // timed-out dialog pass is fenced and settled before any other UI owner
+        // (fixture restoration) may act on the same dialogs.
+        const settled = await settleDialogsAndRestore({
+          page,
+          fixtures,
+          effects,
+          baseline: ctx.ownershipBaseline,
+          problems,
+        });
+        section.cleanup = settled.cleanup;
+        const cleanupEffectsUnresolved = await effects.waitForSettlement(DEFAULT_CLEANUP_STEP_TIMEOUT_MS, "cleanup raw UI effects");
+        if (cleanupEffectsUnresolved.length) {
+          problems.push(`cleanup raw UI effects remain in flight: ${cleanupEffectsUnresolved.join(", ")}`);
         }
-        section.cleanup = await fixtures.restore().catch((error) => ({ complete: false, problems: [error.message] }));
+        effects.reconcileSettled();
+        if (scenarioEffectsUnresolved) {
+          problems.push("cleanup followed an unresolved scenario operation; any later effect cannot be reconciled safely");
+        }
+        if (scenario.id === "s5-date-refresh" && section.status === "Passed" && ctx.localDateAtStart !== localDateKey(new Date())) {
+          section.status = "Blocked";
+          section.reason = "local date changed during the scenario; countdown result is inconclusive";
+        }
         try {
           const residue = await readVaultData(config);
           const straySubs = residue.data.subscriptions.filter((item) => item.name.startsWith("SMOKE ")).length;
@@ -329,17 +518,7 @@ async function main() {
       // next scenario on top of it, and report the skipped ones as Blocked.
       if (!section.cleanup.complete) {
         const skipped = selected.slice(index + 1);
-        for (const remaining of skipped) {
-          sections.push({
-            id: remaining.id,
-            title: remaining.title,
-            status: "Blocked",
-            reason: "not started: cleanup of the previous scenario could not be confirmed",
-            steps: [],
-            evidence: [],
-            cleanup: null,
-          });
-        }
+        sections.push(...blockedSectionsAfterCleanupFailure(skipped, scenario.id));
         if (skipped.length) {
           run.notes.push(`Scenarios skipped after unconfirmed cleanup: ${skipped.map((item) => item.id).join(", ")}.`);
           out(`[smoke] stopping before ${skipped[0].id}: cleanup of ${scenario.id} could not be confirmed`);
@@ -355,8 +534,23 @@ async function main() {
     harnessError = error;
     run.verdict = "ERROR";
     run.notes.push(`Harness error: ${error.message}`);
+    if (error.disconnectStatus) {
+      disconnectStatus = error.disconnectStatus;
+      run.notes.push(`CDP disconnect: ${disconnectStatus.error ?? "attachment did not close cleanly"}`);
+      forceExitAfterReport = disconnectStatus.timedOut;
+    }
   } finally {
-    if (disconnect) await disconnect();
+    if (disconnect) {
+      disconnectStatus = await disconnect();
+      if (!disconnectStatus.closed) {
+        run.notes.push(`CDP disconnect: ${disconnectStatus.error ?? "attachment did not close cleanly"}`);
+        if (run.verdict === "SUCCESS") {
+          run.verdict = "INCOMPLETE";
+          run.cleanup = { complete: false, problems: ["CDP attachment did not close cleanly"] };
+        }
+        forceExitAfterReport = disconnectStatus.timedOut;
+      }
+    }
   }
 
   const report = formatReport(run, sections);
@@ -369,7 +563,17 @@ async function main() {
   }
   out(`Verdict: ${run.verdict}${harnessError ? ` (harness error: ${harnessError.message})` : ""}`);
   out(`Report: ${reportPath}`);
-  proc.exitCode = harnessError ? 3 : exitCodeFor(run.verdict);
+  const decidedExitCode = harnessError ? 3 : exitCodeFor(run.verdict);
+  await finishProcess(proc, decidedExitCode, forceExitAfterReport);
 }
 
-await main();
+export async function finishProcess(processRef, decidedExitCode, forceExitAfterReport) {
+  if (forceExitAfterReport) {
+    await new Promise((resolve) => processRef.stdout.write("", resolve));
+    await new Promise((resolve) => processRef.stderr.write("", resolve));
+    processRef.exit(decidedExitCode);
+  }
+  processRef.exitCode = decidedExitCode;
+}
+
+if (proc.argv[1] && path.resolve(proc.argv[1]) === fileURLToPath(import.meta.url)) await main();

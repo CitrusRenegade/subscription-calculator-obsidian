@@ -31,6 +31,61 @@ export function bounded(promise, timeoutMs = DEFAULT_EVAL_TIMEOUT_MS, descriptio
   ]);
 }
 
+/** Track original operations whose effects can outlive a bounded await. */
+export class RawEffectLedger {
+  #entries = new Set();
+
+  track(promise, label) {
+    const entry = { label, settled: false, timedOut: false };
+    entry.promise = Promise.resolve(promise);
+    this.#entries.add(entry);
+    entry.promise.then(
+      () => { entry.settled = true; },
+      () => { entry.settled = true; }
+    );
+    return entry;
+  }
+
+  async run(run, label, timeoutMs = DEFAULT_EVAL_TIMEOUT_MS) {
+    const entry = this.track(Promise.resolve().then(run), label);
+    return this.wait(entry, timeoutMs, label);
+  }
+
+  async wait(entry, timeoutMs, description = entry.label) {
+    try {
+      return await bounded(entry.promise, timeoutMs, description);
+    } catch (error) {
+      if (/timed out after/.test(error.message)) entry.timedOut = true;
+      throw error;
+    }
+  }
+
+  async waitForSettlement(timeoutMs, description = "raw UI effects") {
+    const pending = [...this.#entries].filter((entry) => !entry.settled);
+    if (pending.length) {
+      try {
+        await bounded(Promise.all(pending.map((entry) => entry.promise.then(() => undefined, () => undefined))), timeoutMs, description);
+      } catch {
+        for (const entry of pending) if (!entry.settled) entry.timedOut = true;
+      }
+    }
+    return [...this.#entries].filter((entry) => !entry.settled).map((entry) => entry.label);
+  }
+
+  unresolved() {
+    return [...this.#entries].filter((entry) => !entry.settled).map((entry) => entry.label);
+  }
+
+  snapshot() {
+    return [...this.#entries].map(({ label, settled, timedOut }) => ({ label, settled, timedOut }));
+  }
+
+  reconcileSettled() {
+    for (const entry of this.#entries) if (entry.settled) this.#entries.delete(entry);
+    return this.unresolved();
+  }
+}
+
 /** Cancellation signal for an aborted scenario's still-running code. */
 export function createCancelGuard() {
   const state = { cancelled: false };
@@ -53,11 +108,22 @@ export function createCancelGuard() {
  */
 export function runWithBudget(promise, budgetMs, description, guard = null) {
   promise.catch(() => undefined); // an abandoned run's late rejection must not crash the process
+  const settlement = promise.then(
+    () => ({ settled: true }),
+    (error) => ({ settled: true, error })
+  );
+  let settled = false;
+  // Install this before Promise.race's handler. A winner stays authorized after
+  // its nominal budget elapses; only an actual timeout winner aborts the guard.
+  promise.then(
+    () => { settled = true; },
+    () => { settled = true; }
+  );
   const rejected = timeoutReject(budgetMs, () => {
-    guard?.cancel();
+    if (!settled) guard?.cancel();
     return new ScenarioTimeout(`${description} exceeded its ${Math.round(budgetMs / 1000)}s scenario budget`);
   });
-  return { result: Promise.race([promise, rejected]) };
+  return { result: Promise.race([promise, rejected]), settlement };
 }
 
 /**

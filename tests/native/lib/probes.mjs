@@ -6,7 +6,7 @@
 // auto-invoke string expressions with arguments). The observed `app` warnings are
 // inherent to test probes and documented in tests/README.md.
 import { createHash } from "node:crypto";
-import { readFile, stat } from "node:fs/promises";
+import { appendFile, readFile, stat } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -78,9 +78,44 @@ export function vaultDataJsonPath(config) {
   return path.join(config.vaultPath, ".obsidian", "plugins", config.pluginId, "data.json");
 }
 
-export async function readVaultData(config) {
+// Issue-43 capture instrumentation (approved root-cause plan step 1): parse
+// failures are logged with bounded evidence — length, partial hash, mtime, error
+// class and a short prefix/suffix only — without changing read semantics. The
+// log lives outside the repository and records nothing when reads stay valid.
+const readFailureLogPath =
+  process.env.SMOKE_NATIVE_READ_LOG ??
+  path.join(process.env.TEMP ?? process.env.TMP ?? ".", "subcalc-43-readlog.jsonl");
+let readFailureSequence = 0;
+
+async function logReadFailure(config, label, raw, hash, error) {
+  const entry = {
+    seq: ++readFailureSequence,
+    label,
+    at: new Date().toISOString(),
+    len: raw.length,
+    partialHash: hash.slice(0, 16),
+    errorClass: error instanceof SyntaxError ? "SyntaxError" : (error?.name ?? "Error"),
+    message: error?.message ?? String(error),
+    head: raw.slice(0, 60),
+    tail: raw.slice(-60),
+  };
+  try {
+    entry.mtime = (await stat(vaultDataJsonPath(config))).mtime.toISOString();
+  } catch {
+    // Evidence-only; never mask the original parse error.
+  }
+  await appendFile(readFailureLogPath, `${JSON.stringify(entry)}\n`).catch(() => {});
+}
+
+export async function readVaultData(config, label = "unlabeled") {
   const raw = await readFile(vaultDataJsonPath(config), "utf8");
-  return { raw, hash: sha256(raw), data: JSON.parse(raw) };
+  const hash = sha256(raw);
+  try {
+    return { raw, hash, data: JSON.parse(raw) };
+  } catch (error) {
+    await logReadFailure(config, label, raw, hash, error);
+    throw error;
+  }
 }
 
 export async function dataJsonMtime(config) {
@@ -91,13 +126,50 @@ export async function dataJsonMtime(config) {
 export async function waitForVaultData(config, predicate, timeoutMs = 8000, describe = "expected data") {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    const last = await readVaultData(config);
+    const last = await readVaultData(config, `waitForVaultData:${describe}`);
     if (predicate(last.data)) return last;
     if (Date.now() > deadline) {
       throw new Error(`persisted data.json did not show ${describe} within ${timeoutMs}ms`);
     }
     await sleep(150);
   }
+}
+
+/**
+ * Bounded wait for a known UI save's persistence. A read overlapping the host's
+ * truncate-then-write can observe an empty/partial file (SyntaxError); within
+ * this wait that is a transient unreadable observation to resample, not a
+ * failure. Everything else stays strict: non-SyntaxError read errors throw
+ * immediately, an unmet predicate or a stable malformed file fails with the
+ * last read evidence, and success still requires a complete parseable snapshot
+ * with the expected value.
+ */
+export async function waitForKnownSaveData(config, predicate, timeoutMs = 8000, describe = "expected data", label = describe) {
+  const deadline = Date.now() + timeoutMs;
+  let lastParseFailure = null;
+  let lastReadError = null;
+  for (;;) {
+    let last;
+    try {
+      last = await readVaultData(config, `known-save:${label}`);
+    } catch (error) {
+      if (error instanceof SyntaxError) {
+        lastParseFailure = error;
+      } else {
+        lastReadError = error;
+        throw error;
+      }
+    }
+    if (last && predicate(last.data)) return last;
+    if (Date.now() > deadline) break;
+    await sleep(150);
+  }
+  if (lastParseFailure) {
+    throw new Error(
+      `persisted data.json stayed unreadable (${lastParseFailure.message}) while waiting for ${describe} within ${timeoutMs}ms`
+    );
+  }
+  throw new Error(`persisted data.json did not show ${describe} within ${timeoutMs}ms`);
 }
 
 /**
@@ -146,11 +218,12 @@ export async function readArtifact(config) {
     }
   }
   const vaultManifest = JSON.parse(await readFile(path.join(pluginDir, "manifest.json"), "utf8"));
+  const allHashesAvailable = names.every((name) => installed[name] !== null && repo[name] !== null);
   return {
     pluginDir,
     installed,
     repo,
-    matchesRepoBuild: names.every((name) => installed[name] !== null && installed[name] === repo[name]),
+    matchesRepoBuild: allHashesAvailable ? names.every((name) => installed[name] === repo[name]) : null,
     vaultManifest,
   };
 }
