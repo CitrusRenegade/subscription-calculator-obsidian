@@ -108,6 +108,17 @@ describe("deleteSubscriptionCommand", () => {
   });
 });
 
+describe("GUI edits of a record deleted meanwhile", () => {
+  it("fail for a dialog that requires the record and stay silent for card editors", async () => {
+    const { store } = quietFixture();
+    await store.deleteSubscriptionCommand("ab1");
+
+    await expect(store.updateSubscription("ab1", { name: "Late" }, { requireExisting: true }))
+      .rejects.toThrow("This subscription no longer exists.");
+    await expect(store.updateSubscription("ab1", { name: "Late" })).resolves.toBeUndefined();
+  });
+});
+
 describe("setSubscription previousItem", () => {
   it("returns a detached record from before the edit, also for previews", async () => {
     const { store } = quietFixture();

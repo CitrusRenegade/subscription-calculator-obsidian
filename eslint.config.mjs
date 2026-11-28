@@ -15,7 +15,7 @@ export default defineConfig([
         "error",
         {
           enforceCamelCaseLower: true,
-          ignoreRegex: ["^ChatGPT$", "^Google S2$", "^https?://"],
+          ignoreRegex: ["^ChatGPT$", "^Google S2$", "^Claude Code", "^https?://"],
         },
       ],
     },
@@ -27,6 +27,12 @@ export default defineConfig([
     },
     rules: {
       "obsidianmd/no-nodejs-modules": "off",
+    },
+  },
+  {
+    files: ["tests/mcp*.test.ts"],
+    rules: {
+      "no-restricted-globals": "off",
     },
   },
   {

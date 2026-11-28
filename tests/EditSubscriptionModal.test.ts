@@ -97,7 +97,7 @@ describe("EditSubscriptionModal", () => {
     const saved = openModal({ updateSubscription, setSubscriptionEnabled });
     saved.contentEl.querySelector<HTMLInputElement>('input[aria-label="Enable subscription"]')!.click();
     findButton(saved.contentEl, "Save").click();
-    await vi.waitFor(() => expect(updateSubscription).toHaveBeenCalledWith("spotify", expect.objectContaining({ status: "disabled" })));
+    await vi.waitFor(() => expect(updateSubscription).toHaveBeenCalledWith("spotify", expect.objectContaining({ status: "disabled" }), { requireExisting: true }));
     expect(setSubscriptionEnabled).not.toHaveBeenCalled();
     expect(saved.contentEl.isConnected).toBe(false);
   });
@@ -230,7 +230,7 @@ describe("EditSubscriptionModal", () => {
     changeInput(url, "example.com"); changeInput(emoji(modal), "🎵");
     findButton(modal.contentEl, "Save").click();
     await vi.waitFor(() => expect(modal.contentEl.isConnected).toBe(false));
-    expect(updateSubscription).toHaveBeenCalledWith("spotify", expect.objectContaining({ icon: { mode: "emoji", emoji: "🎵" }, serviceUrl: "example.com" }));
+    expect(updateSubscription).toHaveBeenCalledWith("spotify", expect.objectContaining({ icon: { mode: "emoji", emoji: "🎵" }, serviceUrl: "example.com" }), { requireExisting: true });
   });
   it("Cancel asks before discarding the draft", () => {
     const updateSubscription = vi.fn();

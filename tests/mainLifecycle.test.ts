@@ -137,6 +137,17 @@ describe("plugin startup", () => {
     expect(dispose).toHaveBeenCalledOnce();
   });
 
+  it("creates no MCP server when startup is blocked", async () => {
+    const plugin = lifecyclePlugin();
+    plugin.loadData = async () => { throw new Error("EBUSY"); };
+    notices.reset();
+
+    await expect(plugin.onload()).rejects.toMatchObject({ code: "DATA_READ_FAILED" });
+
+    expect((plugin as unknown as { mcp: unknown }).mcp).toBeNull();
+    expect(() => plugin.onunload()).not.toThrow();
+  });
+
   it("refuses to overwrite a future-schema data.json at the persisted boundary during startup", async () => {
     notices.reset();
     const { file, cleanup } = await writeTempDataJson(FUTURE_DATA_JSON);

@@ -36,7 +36,37 @@ export class MockElement {
 
 export class WorkspaceLeaf {}
 
+/** Map-backed secret storage; ids follow Obsidian's lowercase-alphanumeric-and-dash rule. */
+export class SecretStorage {
+  readonly secrets = new Map<string, string>();
+
+  setSecret(id: string, secret: string): void {
+    if (!/^[a-z0-9-]+$/.test(id)) throw new Error(`Invalid secret id: ${id}`);
+    this.secrets.set(id, secret);
+  }
+
+  getSecret(id: string): string | null {
+    return this.secrets.get(id) ?? null;
+  }
+
+  listSecrets(): string[] {
+    return [...this.secrets.keys()];
+  }
+}
+
 export class App {
+  readonly secretStorage = new SecretStorage();
+  readonly localStorage = new Map<string, unknown>();
+
+  loadLocalStorage(key: string): unknown {
+    return this.localStorage.has(key) ? structuredClone(this.localStorage.get(key)) : null;
+  }
+
+  saveLocalStorage(key: string, data: unknown): void {
+    if (data === null) this.localStorage.delete(key);
+    else this.localStorage.set(key, structuredClone(data));
+  }
+
   readonly workspace = {
     getLeavesOfType: () => [] as WorkspaceLeaf[],
     setActiveLeaf: () => undefined,
@@ -174,6 +204,26 @@ export class TextComponent {
   }
 }
 
+export class ToggleComponent {
+  value = false;
+  private onChangeCallback: ((value: boolean) => unknown) | undefined;
+
+  setValue(value: boolean): this {
+    this.value = value;
+    return this;
+  }
+
+  onChange(callback: (value: boolean) => unknown): this {
+    this.onChangeCallback = callback;
+    return this;
+  }
+
+  emitChange(value: boolean): void {
+    this.value = value;
+    this.onChangeCallback?.(value);
+  }
+}
+
 export class ButtonComponent {
   buttonText = "";
   disabled = false;
@@ -235,7 +285,9 @@ export class Setting {
   readonly texts: TextComponent[] = [];
   readonly buttons: ButtonComponent[] = [];
   readonly dropdowns: DropdownComponent[] = [];
+  readonly toggles: ToggleComponent[] = [];
   name = "";
+  desc = "";
 
   constructor(_container: MockElement) {
     Setting.instances.push(this);
@@ -250,7 +302,15 @@ export class Setting {
     return this;
   }
 
-  setDesc(_description: string): this {
+  setDesc(description: string): this {
+    this.desc = description;
+    return this;
+  }
+
+  addToggle(callback: (component: ToggleComponent) => void): this {
+    const component = new ToggleComponent();
+    this.toggles.push(component);
+    callback(component);
     return this;
   }
 

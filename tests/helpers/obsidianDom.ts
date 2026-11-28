@@ -166,7 +166,9 @@ export class PluginSettingTab {
   updateCalls = 0;
   constructor(readonly app: App, readonly plugin: unknown) { this.containerEl = mount(app.document); }
   update(): void { this.updateCalls++; }
+  hide(): void {}
 }
+export const Platform = { isDesktop: true };
 class MenuItem {
   setTitle(_title: string | DocumentFragment): this { return this; }
   onClick(_callback: () => void): this { return this; }

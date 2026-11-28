@@ -189,3 +189,110 @@ describe("SubscriptionSettingTab", () => {
     expect(button.textContent).toBe("Refresh all");
   });
 });
+
+describe("AI agents (MCP) settings", () => {
+  beforeEach(resetObsidianDom);
+  function fakeController() {
+    let status: { state: string; port?: number; url?: string; message?: string } = { state: "off" };
+    const listeners = new Set<() => void>();
+    return {
+      getConfig: vi.fn(() => ({ enabled: false, port: 27250, vaultKey: "abcd" })),
+      getStatus: vi.fn(() => status),
+      getUrl: vi.fn(() => "http://127.0.0.1:27250/mcp"),
+      getToken: vi.fn(() => "token-value-0123456789"),
+      subscribe: vi.fn((listener: () => void) => { listeners.add(listener); return () => listeners.delete(listener); }),
+      setEnabled: vi.fn(async () => undefined),
+      setPort: vi.fn(async () => undefined),
+      regenerateToken: vi.fn(() => "new-token"),
+      emit(next: typeof status) { status = next; for (const listener of listeners) listener(); },
+      listeners,
+    };
+  }
+
+  function setupWithMcp() {
+    const controller = fakeController();
+    const plugin = Object.assign(createPlugin(), { mcp: controller });
+    const result = setup(plugin);
+    const renderSetting = (name: string) => {
+      const setting = new Setting(result.tab.containerEl).setName(name);
+      result.find(name).render!(setting, {});
+      return setting;
+    };
+    return { ...result, controller, renderSetting };
+  }
+
+  afterEach(async () => {
+    const { Platform } = await import("./helpers/obsidianDom");
+    Platform.isDesktop = true;
+  });
+
+  it("is hidden off desktop and without a controller", async () => {
+    const { Platform } = await import("./helpers/obsidianDom");
+    expect(() => setup().find("AI agents (MCP)")).toThrow();
+    Platform.isDesktop = false;
+    expect(() => setupWithMcp().find("AI agents (MCP)")).toThrow();
+  });
+
+  it("enables the server from the toggle and re-renders", async () => {
+    const { tab, controller, renderSetting } = setupWithMcp();
+
+    const setting = renderSetting("Enable MCP server");
+    const toggle = setting.toggles[0].toggleEl;
+    toggle.checked = true;
+    toggle.dispatchEvent(new Event("change"));
+
+    await vi.waitFor(() => expect((tab as unknown as { updateCalls: number }).updateCalls).toBe(1));
+    expect(controller.setEnabled).toHaveBeenCalledWith(true);
+  });
+
+  it("shows live status and drops its listener when the tab hides", () => {
+    const { tab, controller, renderSetting } = setupWithMcp();
+
+    const setting = renderSetting("Status");
+    controller.emit({ state: "listening", port: 27250, url: "http://127.0.0.1:27250/mcp" });
+
+    expect(setting.descEl.textContent).toBe("Listening on http://127.0.0.1:27250/mcp");
+    tab.hide();
+    expect(controller.listeners.size).toBe(0);
+  });
+
+  it("applies only a valid port", async () => {
+    const { tab, controller, renderSetting } = setupWithMcp();
+    const setting = renderSetting("Port");
+    const input = setting.controlEl.querySelector("input")!;
+
+    changeInput(input, "80");
+    findButton(tab.containerEl, "Apply").click();
+    expect(controller.setPort).not.toHaveBeenCalled();
+    expect(Notice.messages).toContain("Enter a port between 1024 and 65535.");
+
+    changeInput(input, "28000");
+    findButton(tab.containerEl, "Apply").click();
+    await vi.waitFor(() => expect(controller.setPort).toHaveBeenCalledWith(28000));
+  });
+
+  it("copies connection commands and the token without rendering the token", async () => {
+    const writeText = vi.fn(async () => undefined);
+    Object.defineProperty(window.navigator, "clipboard", { value: { writeText }, configurable: true });
+    const { tab, renderSetting } = setupWithMcp();
+    renderSetting("Connect an agent");
+
+    findButton(tab.containerEl, "Claude Code").click();
+    findButton(tab.containerEl, "Token").click();
+
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
+    expect(writeText).toHaveBeenNthCalledWith(1, expect.stringContaining("Bearer token-value-0123456789"));
+    expect(writeText).toHaveBeenNthCalledWith(2, "token-value-0123456789");
+    expect(tab.containerEl.textContent).not.toContain("token-value-0123456789");
+  });
+
+  it("regenerates the token on request", () => {
+    const { tab, controller, renderSetting } = setupWithMcp();
+    renderSetting("Regenerate token");
+
+    findButton(tab.containerEl, "Regenerate").click();
+
+    expect(controller.regenerateToken).toHaveBeenCalledOnce();
+    expect(Notice.messages).toContain("Access token regenerated. Update connected agents.");
+  });
+});

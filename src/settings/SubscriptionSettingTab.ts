@@ -1,6 +1,7 @@
 import {
   App,
   Notice,
+  Platform,
   PluginSettingTab,
   Setting,
   type ButtonComponent,
@@ -15,6 +16,7 @@ import {
   getCurrencySelectLabel,
 } from "../money/currencyDisplay";
 import type { CurrencyMeta, FaviconProvider, OpenMode, PluginSettings } from "../types";
+import { mcpSettingsGroup } from "./mcpSettings";
 
 function createDetachedFileInput(containerEl: HTMLElement): HTMLInputElement {
   const input = containerEl.createEl("input");
@@ -43,8 +45,30 @@ function downloadJson(document: Document, filename: string, contents: string): v
 }
 
 export class SubscriptionSettingTab extends PluginSettingTab {
+  private readonly renderCleanups: Array<() => void> = [];
+
   constructor(app: App, private readonly plugin: SubscriptionCalculatorPlugin) {
     super(app, plugin);
+  }
+
+  hide(): void {
+    this.dropRenderListeners();
+    super.hide();
+  }
+
+  private dropRenderListeners(): void {
+    for (const cleanup of this.renderCleanups.splice(0)) cleanup();
+  }
+
+  private agentSettings(): SettingDefinitionItem<keyof PluginSettings>[] {
+    const controller = this.plugin.mcp;
+    if (!Platform.isDesktop || !controller) return [];
+    return [mcpSettingsGroup({
+      controller,
+      getDocument: () => this.containerEl.ownerDocument,
+      refresh: () => this.update(),
+      onCleanup: (cleanup) => this.renderCleanups.push(cleanup),
+    })];
   }
 
   getControlValue(key: string): unknown {
@@ -100,6 +124,8 @@ export class SubscriptionSettingTab extends PluginSettingTab {
   }
 
   getSettingDefinitions(): SettingDefinitionItem<keyof PluginSettings>[] {
+    // A re-render replaces every rendered item, so their live listeners go too.
+    this.dropRenderListeners();
     const currencyOptions = this.plugin.currencyRegistry
       .listSelectable()
       .reduce<Record<string, string>>((options, currency) => {
@@ -216,6 +242,7 @@ export class SubscriptionSettingTab extends PluginSettingTab {
           },
         ],
       },
+      ...this.agentSettings(),
       {
         type: "page",
         name: "Custom currencies",

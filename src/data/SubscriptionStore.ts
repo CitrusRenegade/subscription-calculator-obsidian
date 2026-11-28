@@ -1171,9 +1171,15 @@ export class SubscriptionStore {
     );
   }
 
+  /**
+   * GUI edit. A missing record is a silent no-op for card editors; a dialog that
+   * reports a successful save passes `requireExisting`, so an edit of a record
+   * deleted meanwhile (for example by an agent) fails instead of closing silently.
+   */
   async updateSubscription(
     id: string,
-    patch: UpdateSubscriptionInput
+    patch: UpdateSubscriptionInput,
+    options: { requireExisting?: boolean } = {}
   ): Promise<void> {
     let shouldRefreshIcon = false;
     // Durable form saves follow queue order, like CLI writes. Only a newer card
@@ -1183,7 +1189,10 @@ export class SubscriptionStore {
     let consumedIntent: StatusIntent | null = null;
     await this.mutateAndSave(() => {
       const item = this.findItem(id);
-      if (!item) return false;
+      if (!item) {
+        if (options.requireExisting) throw new Error("This subscription no longer exists.");
+        return false;
+      }
       if (patch.status !== undefined && !isSubscriptionStatusValue(patch.status)) {
         throw new Error("Status must be enabled or disabled.");
       }

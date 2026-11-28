@@ -54,7 +54,7 @@ export class EditSubscriptionModal extends UnsavedChangesModal {
         await this.store.updateSubscription(this.item.id, {
           ...this.fields.getPatch(),
           ...(this.enabled !== this.initialEnabled ? { status: this.enabled ? "enabled" as const : "disabled" as const } : {}),
-        });
+        }, { requireExisting: true });
         this.closeAfterSave();
       } else {
         this.fields.setRefreshResult("Refreshing…");

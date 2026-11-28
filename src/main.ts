@@ -1,4 +1,5 @@
-import { Notice, Plugin, WorkspaceLeaf } from "obsidian";
+import { Notice, Platform, Plugin, WorkspaceLeaf } from "obsidian";
+import { createAgentOperations } from "./agent/operations";
 import { VIEW_TYPE_SUBSCRIPTIONS } from "./constants";
 import { SubscriptionStore } from "./data/SubscriptionStore";
 import type { BackupImportReport } from "./data/backup";
@@ -9,6 +10,7 @@ import {
 } from "./data/dataCompatibility";
 import { migratePluginData } from "./data/migrations";
 import { IconService } from "./icons/IconService";
+import { McpServerController } from "./mcp/McpServerController";
 import { DataBackedCurrencyRegistry } from "./money/CurrencyRegistry";
 import { SubscriptionSettingTab } from "./settings/SubscriptionSettingTab";
 import type { PluginData } from "./types";
@@ -21,6 +23,8 @@ export default class SubscriptionCalculatorPlugin extends Plugin {
   currencyRegistry!: DataBackedCurrencyRegistry;
   iconService!: IconService;
   store!: SubscriptionStore;
+  /** Agent (MCP) server lifecycle; exists once startup passed the compatibility checks. */
+  mcp: McpServerController | null = null;
   /**
    * Latched ready -> blocked compatibility failure. Startup blocks before any
    * construction or registration; a later detection at the final persistence
@@ -94,6 +98,13 @@ export default class SubscriptionCalculatorPlugin extends Plugin {
         )
     );
 
+    this.mcp = new McpServerController({
+      host: this.app,
+      createOps: () => createAgentOperations(this.store, this.currencyRegistry),
+      version: this.manifest.version,
+      notify: (message) => new Notice(message),
+    });
+
     this.addSettingTab(new SubscriptionSettingTab(this.app, this));
 
     this.addRibbonIcon("receipt-text", "Open subscriptions", () => {
@@ -123,9 +134,17 @@ export default class SubscriptionCalculatorPlugin extends Plugin {
     });
 
     this.register(() => this.store.dispose());
+    // Registered after the store, so cleanup releases the socket before disposal.
+    const mcp = this.mcp;
+    this.register(() => mcp.stopNow());
+    if (Platform.isDesktop) {
+      // Not awaited: an enabled server must never delay plugin load.
+      void mcp.applyConfig().catch((error) => console.error("Failed to start the MCP server:", error));
+    }
   }
 
   onunload(): void {
+    this.mcp?.stopNow();
     // Startup can stop before the store exists (blocked compatibility path);
     // the host still calls onunload, so it must be safe with nothing built.
     if (!this.store) return;
