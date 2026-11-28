@@ -3,6 +3,7 @@ import { createServer, request, type IncomingHttpHeaders, type Server } from "no
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { createAgentOperations } from "../src/agent/operations";
 import { startMcpHttpServer } from "../src/mcp/httpServer";
@@ -26,7 +27,7 @@ const SCENARIOS = [
 ];
 // http-custom-header-server-validation needs tools with x-mcp-header parameters;
 // this server has none, so the scenario has nothing to check.
-const BASELINE = path.join(__dirname, "mcp-conformance-baseline.yml");
+const BASELINE = fileURLToPath(new URL("./mcp-conformance-baseline.yml", import.meta.url));
 const TOKEN = "conformance-token-0123456789";
 
 function listen(server: Server): Promise<number> {
@@ -41,8 +42,10 @@ function runScenario(args: string[]): Promise<{ status: number | null; output: s
   return new Promise((resolve) => {
     const child = spawn("npx", args, { stdio: ["ignore", "pipe", "pipe"] });
     let output = "";
-    child.stdout.on("data", (chunk: Buffer) => { output += chunk.toString(); });
-    child.stderr.on("data", (chunk: Buffer) => { output += chunk.toString(); });
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => { output += chunk; });
+    child.stderr.on("data", (chunk: string) => { output += chunk; });
     child.on("close", (status) => resolve({ status, output }));
   });
 }
