@@ -154,4 +154,28 @@ export interface SubscriptionCommandResult {
   /** Persisted or observable runtime intent change; false for semantic no-ops. */
   changed: boolean;
   dryRun: boolean;
+  /** Detached record before an edit; set by `set` commands and their previews. */
+  previousItem?: SubscriptionItem;
+}
+
+/** Result of a strict custom-currency create or update. */
+export interface CurrencyCommandResult {
+  /** Currency code; null for a create preview, which allocates no code. */
+  code: string | null;
+  /** Detached currency after the change (or as previewed). */
+  currency: CurrencyMeta;
+  /** Detached currency before an update. */
+  previous?: CurrencyMeta;
+  changed: boolean;
+  dryRun: boolean;
+}
+
+/** Result of a strict custom-currency removal: unused ones are deleted, used ones archived. */
+export interface CurrencyDeleteResult {
+  outcome: "deleted" | "archived";
+  /** Detached currency as it was before removal. */
+  currency: CurrencyMeta;
+  /** Default currency after removal; it falls back when the removed one was the default. */
+  defaultCurrency: string;
+  dryRun: boolean;
 }

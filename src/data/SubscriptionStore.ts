@@ -23,14 +23,15 @@ import { getDomainFromUrl, normalizeUrlInput } from "../icons/url";
 import { moneyToInputValue } from "../money/formatMoney";
 import { parseMoneyInput } from "../money/parseMoneyInput";
 import { calculateTotalsByCurrency } from "../money/totals";
-import { restoreBackupData, type BackupImportReport } from "./backup";
+import { createBackup, restoreBackupData, type BackupImportReport } from "./backup";
 import { StoredDataCompatibilityError } from "./dataCompatibility";
 import { getCurrencySelectLabel } from "../money/currencyDisplay";
+import type { CustomCurrencyInput } from "../money/currencyValidation";
 import {
-  type CustomCurrencyInput,
-  normalizeCustomCurrencyInput,
-  normalizeNewCustomCurrencyInput,
-} from "../money/currencyValidation";
+  buildCurrencyCreateCandidate,
+  buildCurrencyUpdateCandidate,
+  type CurrencyUpdatePatch,
+} from "./currencyCommands";
 import {
   buildCreateCandidate,
   buildSetCandidate,
@@ -40,6 +41,8 @@ import {
   StoreCommandError,
 } from "./subscriptionCommands";
 import type {
+  CurrencyCommandResult,
+  CurrencyDeleteResult,
   SubscriptionCommandOptions,
   SubscriptionCommandResult,
   SubscriptionCreateCommand,
@@ -61,14 +64,44 @@ interface StatusIntent {
   timeoutId: number;
 }
 
-interface CommandTx {
+interface CommandTx<R> {
   persistedChanged: boolean;
   runtimeChanged: boolean;
   urlChanged: boolean;
   /** Record whose favicon ensure launches after the primary save. */
   iconTargetId: string | null;
   /** Builds the detached result inside the queue slot, after the primary save. */
-  captureResult: () => SubscriptionCommandResult;
+  captureResult: () => R;
+}
+
+/** Wording of transaction failures for the entity a command changes. */
+interface CommandSubject {
+  saveFailed: string;
+  unexpected: string;
+}
+
+const SUBSCRIPTION_SUBJECT: CommandSubject = {
+  saveFailed: "Saving the subscription failed.",
+  unexpected: "The subscription change failed unexpectedly.",
+};
+
+const CURRENCY_SUBJECT: CommandSubject = {
+  saveFailed: "Saving the currency failed.",
+  unexpected: "The currency change failed unexpectedly.",
+};
+
+function detachItem(item: SubscriptionItem): SubscriptionItem {
+  return { ...item, price: { ...item.price }, icon: { ...item.icon } };
+}
+
+function detachCurrency(currency: CurrencyMeta): CurrencyMeta {
+  return { ...currency };
+}
+
+/** Outcome of removing a record from the dataset, needed to roll the removal back. */
+interface DeleteEffects {
+  cancelledIntent: StatusIntent | null;
+  ownerToken: number;
 }
 
 export interface IconRefreshSummary {
@@ -108,10 +141,6 @@ function sortByName<T extends { name: string }>(items: T[]): T[] {
   return [...items].sort((a, b) =>
     a.name.localeCompare(b.name, undefined, { sensitivity: "base" })
   );
-}
-
-function isMvpCurrencyScale(value: number): boolean {
-  return value === 0 || value === 2;
 }
 
 function clonePluginData(data: PluginData): PluginData {
@@ -508,7 +537,7 @@ export class SubscriptionStore {
       );
 
     if (duplicate) {
-      throw new Error("A currency with this label already exists.");
+      throw new StoreCommandError("VALIDATION_FAILED", "A currency with this label already exists.", "label");
     }
   }
 
@@ -646,17 +675,18 @@ export class SubscriptionStore {
    * back silently; persistence failures notify and surface as SAVE_FAILED, while
    * unexpected mutation errors classify as INTERNAL_ERROR.
    */
-  private async runCommandTransaction(
-    mutation: (beginMutation: () => void) => CommandTx,
-    onRollback: () => void
-  ): Promise<{ tx: CommandTx; result: SubscriptionCommandResult }> {
+  private async runCommandTransaction<R>(
+    mutation: (beginMutation: () => void) => CommandTx<R>,
+    onRollback: () => void,
+    subject: CommandSubject = SUBSCRIPTION_SUBJECT
+  ): Promise<{ tx: CommandTx<R>; result: R }> {
     return this.enqueueWrite(async () => {
       let previous: PluginData | null = null;
       const beginMutation = () => {
         if (!previous) previous = clonePluginData(this.data);
       };
       let phase: "mutation" | "persist" = "mutation";
-      let tx: CommandTx;
+      let tx: CommandTx<R>;
       try {
         tx = mutation(beginMutation);
         if (!tx.persistedChanged) {
@@ -674,9 +704,7 @@ export class SubscriptionStore {
         if (previous) this.notify();
         throw new StoreCommandError(
           phase === "persist" ? "SAVE_FAILED" : "INTERNAL_ERROR",
-          phase === "persist"
-            ? "Saving the subscription failed."
-            : "The subscription change failed unexpectedly.",
+          phase === "persist" ? subject.saveFailed : subject.unexpected,
           undefined,
           error
         );
@@ -745,6 +773,7 @@ export class SubscriptionStore {
       // Rollback only needs the snapshot when data can actually change; a semantic
       // no-op (or a runtime-only intent consumption) skips the O(dataset) clone.
       if (candidate || (changes.status !== undefined && item.status !== changes.status)) beginMutation();
+      const previousItem = detachItem(item);
 
       let persistedChanged = false;
       let runtimeChanged = false;
@@ -814,8 +843,10 @@ export class SubscriptionStore {
         runtimeChanged,
         urlChanged,
         iconTargetId: urlChanged ? id : null,
-        captureResult: () =>
-          this.snapshotCommandResult(item, currency, persistedChanged || runtimeChanged, false),
+        captureResult: () => ({
+          ...this.snapshotCommandResult(item, currency, persistedChanged || runtimeChanged, false),
+          previousItem,
+        }),
       };
     }, () => reinstate?.());
 
@@ -834,7 +865,7 @@ export class SubscriptionStore {
   ): SubscriptionCommandResult {
     return {
       id: item.id,
-      item: { ...item, price: { ...item.price }, icon: { ...item.icon } },
+      item: detachItem(item),
       currencyScale: currency.scale,
       currencyArchived: currency.isArchived === true,
       persistedStatus: item.status,
@@ -925,6 +956,7 @@ export class SubscriptionStore {
       statusPending: pending,
       changed: persistedChanged || runtimeChanged,
       dryRun: true,
+      previousItem: detachItem(item),
     };
   }
 
@@ -937,26 +969,49 @@ export class SubscriptionStore {
     });
   }
 
+  /** GUI add: same validation and transaction as the strict command. */
   async addCustomCurrency(input: CustomCurrencyInput): Promise<void> {
-    await this.mutateAndSave(() => {
-      const normalized = normalizeNewCustomCurrencyInput(input);
-      if (!normalized) throw new Error("Enter valid custom currency details.");
+    await this.createCustomCurrencyCommand(input);
+  }
 
-      let code = createCustomCurrencyCode();
-      while (this.currencyRegistry.get(code)) {
-        code = createCustomCurrencyCode();
-      }
-
-      const currency: CurrencyMeta = {
-        code,
+  /**
+   * Strict currency creation. The code is allocated inside the queue slot; a
+   * preview validates against settled state and allocates nothing.
+   */
+  async createCustomCurrencyCommand(
+    input: CustomCurrencyInput,
+    options: SubscriptionCommandOptions = {}
+  ): Promise<CurrencyCommandResult> {
+    const { result } = await this.runCommandTransaction<CurrencyCommandResult>((beginMutation) => {
+      if (this.disposed) throw this.unavailable();
+      const normalized = buildCurrencyCreateCandidate(input);
+      const draft: CurrencyMeta = {
+        code: "",
         label: normalized.label,
         amountMarker: normalized.amountMarker,
         scale: normalized.scale,
         source: "custom",
       };
-      this.assertUniqueCurrencyDisplay(currency);
+      this.assertUniqueCurrencyDisplay(draft);
+      if (options.dryRun) {
+        return this.noChange({ code: null, currency: detachCurrency(draft), changed: true, dryRun: true });
+      }
+
+      let code = createCustomCurrencyCode();
+      while (this.currencyRegistry.get(code)) {
+        code = createCustomCurrencyCode();
+      }
+      const currency: CurrencyMeta = { ...draft, code };
+      beginMutation();
       this.data.customCurrencies.push(currency);
-    }, () => true, true);
+      return this.changedCurrency(() => ({
+        code,
+        currency: detachCurrency(currency),
+        changed: true,
+        dryRun: false,
+      }));
+    }, () => undefined, CURRENCY_SUBJECT);
+    return result;
   }
 
   async cleanupUnusedArchivedCustomCurrencies(): Promise<void> {
@@ -971,46 +1026,50 @@ export class SubscriptionStore {
     );
   }
 
+  /** GUI edit: same validation and transaction as the strict command. */
   async updateCustomCurrency(
     code: string,
     patch: Partial<CustomCurrencyInput>
   ): Promise<void> {
-    await this.mutateAndSave(() => {
-      const currency = this.findCustomCurrency(code);
-      if (!currency) throw new Error("Custom currency not found.");
-      const next = normalizeCustomCurrencyInput({
-        label: patch.label ?? currency.label,
-        amountMarker: patch.amountMarker ?? currency.amountMarker,
-        scale: patch.scale ?? currency.scale,
-      });
-      if (!next) throw new Error("Enter valid custom currency details.");
+    await this.updateCustomCurrencyCommand(code, patch);
+  }
 
-      if (this.isCurrencyUsed(currency.code) && next.scale !== currency.scale) {
-        throw new Error("Price format cannot be changed while this currency is used.");
+  /** Strict partial currency edit. A semantic no-op saves and notifies nothing. */
+  async updateCustomCurrencyCommand(
+    code: string,
+    patch: CurrencyUpdatePatch,
+    options: SubscriptionCommandOptions = {}
+  ): Promise<CurrencyCommandResult> {
+    const { result } = await this.runCommandTransaction<CurrencyCommandResult>((beginMutation) => {
+      if (this.disposed) throw this.unavailable();
+      const currency = this.requireCustomCurrency(code);
+      const previous = detachCurrency(currency);
+      const next = buildCurrencyUpdateCandidate(currency, patch, this.isCurrencyUsed(currency.code));
+      if (!next) {
+        return this.noChange({
+          code: currency.code, currency: previous, previous, changed: false, dryRun: options.dryRun === true,
+        });
       }
-      const preservesLegacyScale =
-        !isMvpCurrencyScale(currency.scale) && next.scale === currency.scale;
-      if (!preservesLegacyScale && !isMvpCurrencyScale(next.scale)) {
-        throw new Error("Price format must use whole numbers or decimals.");
+      const updated: CurrencyMeta = { ...currency, ...next };
+      this.assertUniqueCurrencyDisplay(updated, currency.code);
+      if (options.dryRun) {
+        return this.noChange({ code: currency.code, currency: updated, previous, changed: true, dryRun: true });
       }
 
-      this.assertUniqueCurrencyDisplay(
-        {
-          code: currency.code,
-          label: next.label,
-          amountMarker: next.amountMarker,
-          scale: next.scale,
-          source: "custom",
-        },
-        currency.code
-      );
-
+      beginMutation();
       currency.label = next.label;
       currency.amountMarker = next.amountMarker;
       currency.scale = next.scale;
-
       this.ensureDefaultCurrencyValid();
-    }, () => true, true);
+      return this.changedCurrency(() => ({
+        code: currency.code,
+        currency: detachCurrency(currency),
+        previous,
+        changed: true,
+        dryRun: false,
+      }));
+    }, () => undefined, CURRENCY_SUBJECT);
+    return result;
   }
 
   async archiveCustomCurrency(code: string): Promise<void> {
@@ -1023,20 +1082,86 @@ export class SubscriptionStore {
     }, () => true, true);
   }
 
+  /** GUI removal: same transaction as the strict command. */
   async deleteCustomCurrency(code: string): Promise<void> {
-    await this.mutateAndSave(() => {
-      const currency = this.findCustomCurrency(code);
-      if (!currency) throw new Error("Custom currency not found.");
-      if (this.isCurrencyUsed(currency.code)) {
+    await this.deleteCustomCurrencyCommand(code);
+  }
+
+  /**
+   * Strict currency removal. Unused currencies are deleted; used ones are archived
+   * so existing subscriptions keep their exact amounts.
+   */
+  async deleteCustomCurrencyCommand(
+    code: string,
+    options: SubscriptionCommandOptions = {}
+  ): Promise<CurrencyDeleteResult> {
+    const { result } = await this.runCommandTransaction<CurrencyDeleteResult>((beginMutation) => {
+      if (this.disposed) throw this.unavailable();
+      const currency = this.requireCustomCurrency(code);
+      const removed = detachCurrency(currency);
+      const outcome = this.isCurrencyUsed(currency.code) ? "archived" : "deleted";
+      if (options.dryRun) {
+        const normalized = normalizeCurrencyCode(currency.code);
+        const fallsBack = normalizeCurrencyCode(this.data.settings.defaultCurrency) === normalized;
+        return this.noChange({
+          outcome,
+          currency: removed,
+          // Mirrors ensureDefaultCurrencyValid: a removed default falls back to the
+          // registry's first built-in currency.
+          defaultCurrency: fallsBack
+            ? this.currencyRegistry.listSelectable()[0]?.code ?? this.data.settings.defaultCurrency
+            : this.currencyRegistry.getDefault().code,
+          dryRun: true,
+        });
+      }
+
+      beginMutation();
+      if (outcome === "archived") {
         currency.isArchived = true;
       } else {
         this.data.customCurrencies = this.data.customCurrencies.filter(
           (item) => normalizeCurrencyCode(item.code) !== normalizeCurrencyCode(currency.code)
         );
       }
-
       this.ensureDefaultCurrencyValid();
-    }, () => true, true);
+      return this.changedCurrency(() => ({
+        outcome,
+        currency: removed,
+        defaultCurrency: this.data.settings.defaultCurrency,
+        dryRun: false,
+      }));
+    }, () => undefined, CURRENCY_SUBJECT);
+    return result;
+  }
+
+  private requireCustomCurrency(code: string): CurrencyMeta {
+    const currency = this.findCustomCurrency(code);
+    if (currency) return currency;
+    if (this.currencyRegistry.get(code)?.source === "builtin") {
+      throw new StoreCommandError("INVALID_ARGUMENT", "Built-in currencies cannot be changed.", "code");
+    }
+    throw new StoreCommandError("NOT_FOUND", "Custom currency not found.", "code");
+  }
+
+  /** A transaction that persists nothing: previews, no-ops and their detached results. */
+  private noChange<R>(result: R): CommandTx<R> {
+    return {
+      persistedChanged: false,
+      runtimeChanged: false,
+      urlChanged: false,
+      iconTargetId: null,
+      captureResult: () => result,
+    };
+  }
+
+  private changedCurrency<R>(captureResult: () => R): CommandTx<R> {
+    return {
+      persistedChanged: true,
+      runtimeChanged: false,
+      urlChanged: false,
+      iconTargetId: null,
+      captureResult,
+    };
   }
 
   isCurrencyUsed(code: string): boolean {
@@ -1369,54 +1494,114 @@ export class SubscriptionStore {
   }
 
   async deleteSubscription(id: string): Promise<void> {
-    let cancelledIntent: StatusIntent | null = null;
-    let ownerToken: number | undefined;
+    let effects: DeleteEffects | null = null;
 
     try {
       await this.mutateAndSave(
         () => {
           if (!this.findItem(id)) return false;
-
-          cancelledIntent = this.clearDisableIntent(id);
-          ownerToken = ++this.nextProvisionalToken;
-          this.provisionalAbsences.set(id, ownerToken);
-          this.nextIconRevision(id);
-          const item = this.findItem(id);
-          if (item) this.iconService.clearIcon(item);
-          this.data.subscriptions = this.data.subscriptions.filter((item) => item.id !== id);
-          this.pruneUnusedArchivedCustomCurrencies();
+          effects = this.applyDelete(id);
           return true;
         },
         (changed) => changed,
         false,
-        () => {
-          // A pending disable from before the delete is only reinstated when no
-          // parked GUI reconciliation is queued for this id; the reconciliation
-          // resolves the authoritative record state in its own queue slot.
-          if (
-            !this.disposed && !this.incompatibleDataError &&
-            cancelledIntent && !this.absenceReconcileIds.has(id) &&
-            !this.statusIntents.has(id) &&
-            this.findItem(id)?.status === "enabled"
-          ) {
-            this.scheduleDisableIntent(id, this.nextStatusGeneration(id), cancelledIntent.deadline);
-          }
-        }
+        () => this.reinstateDeletedIntent(id, effects)
       );
-      // Deleted ids leave no per-id command metadata behind; a queued same-id
-      // reconciliation aborted by this is a no-op either way (the record is gone).
-      this.statusGenerations.delete(id);
-      this.guiActionSequences.delete(id);
+      this.forgetDeletedId(id);
     } catch (error) {
       if (!this.disposed) this.notify();
       throw error;
     } finally {
-      // Only the owning execution clears its marker: a newer same-id delete may
-      // already have established the next marker before this cleanup resumed.
-      if (ownerToken !== undefined && this.provisionalAbsences.get(id) === ownerToken) {
-        this.provisionalAbsences.delete(id);
-      }
+      this.releaseDeleteMarker(id, effects);
     }
+  }
+
+  /**
+   * Strict permanent delete. A missing record is NOT_FOUND inside the queue slot;
+   * the result carries the record as it was, so a caller can recreate it. A preview
+   * validates against settled state and changes nothing.
+   */
+  async deleteSubscriptionCommand(
+    id: string,
+    options: SubscriptionCommandOptions = {}
+  ): Promise<SubscriptionCommandResult> {
+    let effects: DeleteEffects | null = null;
+    try {
+      const { result } = await this.runCommandTransaction<SubscriptionCommandResult>((beginMutation) => {
+        if (this.disposed) throw this.unavailable();
+        const item = this.findItem(id);
+        if (!item) throw new StoreCommandError("NOT_FOUND", "Subscription not found.", "id");
+        const currency = this.currencyRegistry.get(item.price.currencyCode);
+        if (!currency) {
+          throw new StoreCommandError("VALIDATION_FAILED", "Unknown currency.", "currency");
+        }
+        const removed = this.snapshotCommandResult(item, currency, true, options.dryRun === true);
+        if (options.dryRun) return this.noChange(removed);
+
+        beginMutation();
+        effects = this.applyDelete(id);
+        return {
+          persistedChanged: true,
+          runtimeChanged: false,
+          urlChanged: false,
+          iconTargetId: null,
+          captureResult: () => removed,
+        };
+      }, () => this.reinstateDeletedIntent(id, effects));
+      if (!options.dryRun) this.forgetDeletedId(id);
+      return result;
+    } finally {
+      this.releaseDeleteMarker(id, effects);
+    }
+  }
+
+  /** Removes a record and everything keyed to it; must run inside a write slot. */
+  private applyDelete(id: string): DeleteEffects {
+    const cancelledIntent = this.clearDisableIntent(id);
+    const ownerToken = ++this.nextProvisionalToken;
+    this.provisionalAbsences.set(id, ownerToken);
+    this.nextIconRevision(id);
+    const item = this.findItem(id);
+    if (item) this.iconService.clearIcon(item);
+    this.data.subscriptions = this.data.subscriptions.filter((entry) => entry.id !== id);
+    this.pruneUnusedArchivedCustomCurrencies();
+    return { cancelledIntent, ownerToken };
+  }
+
+  private reinstateDeletedIntent(id: string, effects: DeleteEffects | null): void {
+    // A pending disable from before the delete is only reinstated when no
+    // parked GUI reconciliation is queued for this id; the reconciliation
+    // resolves the authoritative record state in its own queue slot.
+    const cancelledIntent = effects?.cancelledIntent;
+    if (
+      !this.disposed && !this.incompatibleDataError &&
+      cancelledIntent && !this.absenceReconcileIds.has(id) &&
+      !this.statusIntents.has(id) &&
+      this.findItem(id)?.status === "enabled"
+    ) {
+      this.scheduleDisableIntent(id, this.nextStatusGeneration(id), cancelledIntent.deadline);
+    }
+  }
+
+  private forgetDeletedId(id: string): void {
+    // Deleted ids leave no per-id command metadata behind; a queued same-id
+    // reconciliation aborted by this is a no-op either way (the record is gone).
+    this.statusGenerations.delete(id);
+    this.guiActionSequences.delete(id);
+  }
+
+  private releaseDeleteMarker(id: string, effects: DeleteEffects | null): void {
+    // Only the owning execution clears its marker: a newer same-id delete may
+    // already have established the next marker before this cleanup resumed.
+    if (effects && this.provisionalAbsences.get(id) === effects.ownerToken) {
+      this.provisionalAbsences.delete(id);
+    }
+  }
+
+  /** A restorable backup of settled data; pending disables are stored as persisted. */
+  async exportBackupJson(): Promise<string> {
+    const snapshot = await this.readSnapshot();
+    return JSON.stringify(createBackup(snapshot.data), null, 2);
   }
 
   async refreshIcon(id: string): Promise<boolean> {
