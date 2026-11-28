@@ -293,8 +293,11 @@ export function createAgentOperations(
   function previousDto(result: SubscriptionCommandResult): SubscriptionDto | null {
     const previous = result.previousItem;
     if (!previous) return null;
-    const scale = registry.get(previous.price.currencyCode)?.scale ?? result.currencyScale;
-    return subscriptionDto(previous, scale, previous.id, previous.status, false);
+    const scale = previous.price.currencyCode === result.item.price.currencyCode
+      ? result.currencyScale
+      : registry.get(previous.price.currencyCode)?.scale ?? result.currencyScale;
+    const pending = result.previousStatusPending === true;
+    return subscriptionDto(previous, scale, previous.id, pending ? "disabled" : previous.status, pending);
   }
 
   function currencyDto(currency: CurrencyMeta, defaultCode: string, usedBy: number): CurrencyDto {
@@ -310,16 +313,6 @@ export function createAgentOperations(
       isDefault: normalizeCode(currency.code) === normalizeCode(defaultCode),
       usedBy,
     };
-  }
-
-  async function usage(): Promise<{ defaultCode: string; counts: Map<string, number> }> {
-    const snapshot = await store.readSnapshot();
-    const counts = new Map<string, number>();
-    for (const item of snapshot.data.subscriptions) {
-      const code = normalizeCode(item.price.currencyCode);
-      counts.set(code, (counts.get(code) ?? 0) + 1);
-    }
-    return { defaultCode: snapshot.data.settings.defaultCurrency, counts };
   }
 
   return {
@@ -453,9 +446,8 @@ export function createAgentOperations(
         ...(input.amountMarker !== undefined ? { amountMarker: input.amountMarker } : {}),
         scale: input.scale,
       }, { dryRun: input.dryRun === true });
-      const { defaultCode } = await usage();
       return {
-        currency: { ...currencyDto(result.currency, defaultCode, 0), code: result.code },
+        currency: { ...currencyDto(result.currency, result.defaultCurrency, result.usedBy), code: result.code },
         changed: result.changed,
         dryRun: result.dryRun,
       };
@@ -473,11 +465,9 @@ export function createAgentOperations(
         throw new AgentError("INVALID_ARGUMENT", "Provide at least one change.");
       }
       const result = await store.updateCustomCurrencyCommand(input.code, patch, { dryRun: input.dryRun === true });
-      const { defaultCode, counts } = await usage();
-      const usedBy = counts.get(normalizeCode(result.currency.code)) ?? 0;
       return {
-        currency: currencyDto(result.currency, defaultCode, usedBy),
-        previous: result.previous ? currencyDto(result.previous, defaultCode, usedBy) : null,
+        currency: currencyDto(result.currency, result.defaultCurrency, result.usedBy),
+        previous: result.previous ? currencyDto(result.previous, result.defaultCurrency, result.usedBy) : null,
         changed: result.changed,
         dryRun: result.dryRun,
       };
@@ -487,12 +477,10 @@ export function createAgentOperations(
       outcome: "deleted" | "archived"; currency: CurrencyDto; defaultCurrency: string; dryRun: boolean;
     }> {
       const result = await store.deleteCustomCurrencyCommand(code, { dryRun: input.dryRun === true });
-      const { counts } = await usage();
       // The currency as it was before removal; `outcome` says what happened to it.
-      const usedBy = counts.get(normalizeCode(result.currency.code)) ?? 0;
       return {
         outcome: result.outcome,
-        currency: currencyDto(result.currency, result.defaultCurrency, usedBy),
+        currency: currencyDto(result.currency, result.previousDefaultCurrency, result.usedBy),
         defaultCurrency: result.defaultCurrency,
         dryRun: result.dryRun,
       };

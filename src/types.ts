@@ -156,6 +156,8 @@ export interface SubscriptionCommandResult {
   dryRun: boolean;
   /** Detached record before an edit; set by `set` commands and their previews. */
   previousItem?: SubscriptionItem;
+  /** Whether a GUI undo window was pending for the record before the edit. */
+  previousStatusPending?: boolean;
 }
 
 /** Result of a strict custom-currency create or update. */
@@ -166,6 +168,10 @@ export interface CurrencyCommandResult {
   currency: CurrencyMeta;
   /** Detached currency before an update. */
   previous?: CurrencyMeta;
+  /** Subscriptions using the currency, at the transaction's return point. */
+  usedBy: number;
+  /** Default currency code at the transaction's return point. */
+  defaultCurrency: string;
   changed: boolean;
   dryRun: boolean;
 }
@@ -177,5 +183,9 @@ export interface CurrencyDeleteResult {
   currency: CurrencyMeta;
   /** Default currency after removal; it falls back when the removed one was the default. */
   defaultCurrency: string;
+  /** Default currency before removal. */
+  previousDefaultCurrency: string;
+  /** Subscriptions using the currency (an archived one keeps them). */
+  usedBy: number;
   dryRun: boolean;
 }

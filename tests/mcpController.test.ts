@@ -191,6 +191,38 @@ describe("MCP server controller", () => {
     expect(notify).toHaveBeenCalledExactlyOnceWith(`MCP server: Port ${port} is in use. Choose another port in settings.`);
   });
 
+  it("reports a failed module load instead of staying in starting", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const host = new App();
+    saveMcpConfig(host, { ...loadMcpConfig(host), enabled: true });
+    const { controller, notify } = controllerFor(host, {
+      loadServerModule: () => Promise.reject(new Error("renderer refused module")),
+    });
+
+    await expect(controller.applyConfig()).resolves.toBeUndefined();
+
+    expect(controller.getStatus()).toMatchObject({ state: "error", code: "START_FAILED" });
+    expect(notify).toHaveBeenCalledOnce();
+  });
+
+  it("retries the same port after a failed start", async () => {
+    vi.stubGlobal("window", { setTimeout, clearTimeout });
+    const blocker = createServer();
+    await new Promise<void>((resolve) => blocker.listen(0, "127.0.0.1", () => resolve()));
+    const address = blocker.address();
+    const port = typeof address === "object" && address ? address.port : 0;
+    const host = new App();
+    saveMcpConfig(host, { ...loadMcpConfig(host), port, enabled: true });
+    const { controller } = controllerFor(host, { portRetries: 0 });
+    await controller.applyConfig();
+    expect(controller.getStatus()).toMatchObject({ state: "error" });
+
+    await new Promise<void>((resolve) => blocker.close(() => resolve()));
+    await controller.setPort(port);
+
+    expect(controller.getStatus()).toMatchObject({ state: "listening", port });
+  });
+
   it("closes a server whose start finishes after stopNow", async () => {
     const host = new App();
     const port = await freePort();

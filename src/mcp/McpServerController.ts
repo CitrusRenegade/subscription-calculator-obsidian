@@ -88,8 +88,9 @@ export class McpServerController {
     await this.applyConfig();
   }
 
+  /** Applying the current port again retries a server that failed to start. */
   async setPort(port: number): Promise<void> {
-    if (port === this.config.port) return;
+    if (port === this.config.port && this.status.state !== "error") return;
     this.config = { ...this.config, port };
     saveMcpConfig(this.deps.host, this.config);
     await this.applyConfig();
@@ -128,13 +129,19 @@ export class McpServerController {
     }
     const port = this.config.port;
     this.setStatus({ state: "starting", port });
-    const module = await (this.deps.loadServerModule ?? loadHttpServer)();
+    let module: HttpServerModule | null;
+    try {
+      module = await (this.deps.loadServerModule ?? loadHttpServer)();
+      // A missing token is created here so the server never runs without one.
+      if (module) ensureToken(this.deps.host, this.config);
+    } catch (error) {
+      this.fail(port, "START_FAILED", error);
+      return;
+    }
     if (!module) {
       this.setStatus({ state: "off" });
       return;
     }
-    // A missing token is created here so the server never runs without one.
-    ensureToken(this.deps.host, this.config);
     const retries = this.deps.portRetries ?? 5;
     for (let attempt = 0; ; attempt++) {
       if (this.disposed) return;
@@ -158,17 +165,22 @@ export class McpServerController {
           await delay(this.deps.retryDelayMs ?? 200);
           continue;
         }
-        const message = code === "PORT_IN_USE"
-          ? `Port ${port} is in use. Choose another port in settings.`
-          : code === "PORT_DENIED"
-            ? `Port ${port} is not allowed. Choose another port in settings.`
-            : "The MCP server could not start.";
-        if (code === "START_FAILED") console.error("MCP server failed to start:", error);
-        this.setStatus({ state: "error", port, code, message });
-        this.deps.notify(`MCP server: ${message}`);
+        this.fail(port, code, error);
         return;
       }
     }
+  }
+
+  private fail(port: number, code: McpStartErrorCode, error: unknown): void {
+    if (this.disposed) return;
+    const message = code === "PORT_IN_USE"
+      ? `Port ${port} is in use. Choose another port in settings.`
+      : code === "PORT_DENIED"
+        ? `Port ${port} is not allowed. Choose another port in settings.`
+        : "The MCP server could not start.";
+    if (code === "START_FAILED") console.error("MCP server failed to start:", error);
+    this.setStatus({ state: "error", port, code, message });
+    this.deps.notify(`MCP server: ${message}`);
   }
 
   private setStatus(status: McpServerStatus): void {

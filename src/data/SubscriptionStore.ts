@@ -98,10 +98,13 @@ function detachCurrency(currency: CurrencyMeta): CurrencyMeta {
   return { ...currency };
 }
 
-/** Outcome of removing a record from the dataset, needed to roll the removal back. */
+/**
+ * What a removal changed so far, filled in step by step so a removal that throws
+ * midway can still be rolled back.
+ */
 interface DeleteEffects {
   cancelledIntent: StatusIntent | null;
-  ownerToken: number;
+  ownerToken?: number;
 }
 
 export interface IconRefreshSummary {
@@ -774,6 +777,7 @@ export class SubscriptionStore {
       // no-op (or a runtime-only intent consumption) skips the O(dataset) clone.
       if (candidate || (changes.status !== undefined && item.status !== changes.status)) beginMutation();
       const previousItem = detachItem(item);
+      const previousStatusPending = this.statusIntents.has(id);
 
       let persistedChanged = false;
       let runtimeChanged = false;
@@ -846,6 +850,7 @@ export class SubscriptionStore {
         captureResult: () => ({
           ...this.snapshotCommandResult(item, currency, persistedChanged || runtimeChanged, false),
           previousItem,
+          previousStatusPending,
         }),
       };
     }, () => reinstate?.());
@@ -957,6 +962,7 @@ export class SubscriptionStore {
       changed: persistedChanged || runtimeChanged,
       dryRun: true,
       previousItem: detachItem(item),
+      previousStatusPending: this.statusIntents.has(id),
     };
   }
 
@@ -994,7 +1000,10 @@ export class SubscriptionStore {
       };
       this.assertUniqueCurrencyDisplay(draft);
       if (options.dryRun) {
-        return this.noChange({ code: null, currency: detachCurrency(draft), changed: true, dryRun: true });
+        return this.noChange({
+          code: null, currency: detachCurrency(draft), usedBy: 0,
+          defaultCurrency: this.data.settings.defaultCurrency, changed: true, dryRun: true,
+        });
       }
 
       let code = createCustomCurrencyCode();
@@ -1007,6 +1016,8 @@ export class SubscriptionStore {
       return this.changedCurrency(() => ({
         code,
         currency: detachCurrency(currency),
+        usedBy: 0,
+        defaultCurrency: this.data.settings.defaultCurrency,
         changed: true,
         dryRun: false,
       }));
@@ -1044,16 +1055,21 @@ export class SubscriptionStore {
       if (this.disposed) throw this.unavailable();
       const currency = this.requireCustomCurrency(code);
       const previous = detachCurrency(currency);
-      const next = buildCurrencyUpdateCandidate(currency, patch, this.isCurrencyUsed(currency.code));
+      const usedBy = this.currencyUsage(currency.code);
+      const next = buildCurrencyUpdateCandidate(currency, patch, usedBy > 0);
+      const defaultCurrency = this.data.settings.defaultCurrency;
       if (!next) {
         return this.noChange({
-          code: currency.code, currency: previous, previous, changed: false, dryRun: options.dryRun === true,
+          code: currency.code, currency: previous, previous, usedBy, defaultCurrency,
+          changed: false, dryRun: options.dryRun === true,
         });
       }
       const updated: CurrencyMeta = { ...currency, ...next };
       this.assertUniqueCurrencyDisplay(updated, currency.code);
       if (options.dryRun) {
-        return this.noChange({ code: currency.code, currency: updated, previous, changed: true, dryRun: true });
+        return this.noChange({
+          code: currency.code, currency: updated, previous, usedBy, defaultCurrency, changed: true, dryRun: true,
+        });
       }
 
       beginMutation();
@@ -1065,6 +1081,8 @@ export class SubscriptionStore {
         code: currency.code,
         currency: detachCurrency(currency),
         previous,
+        usedBy,
+        defaultCurrency: this.data.settings.defaultCurrency,
         changed: true,
         dryRun: false,
       }));
@@ -1099,7 +1117,9 @@ export class SubscriptionStore {
       if (this.disposed) throw this.unavailable();
       const currency = this.requireCustomCurrency(code);
       const removed = detachCurrency(currency);
-      const outcome = this.isCurrencyUsed(currency.code) ? "archived" : "deleted";
+      const usedBy = this.currencyUsage(currency.code);
+      const outcome = usedBy > 0 ? "archived" : "deleted";
+      const previousDefaultCurrency = this.data.settings.defaultCurrency;
       if (options.dryRun) {
         const normalized = normalizeCurrencyCode(currency.code);
         const fallsBack = normalizeCurrencyCode(this.data.settings.defaultCurrency) === normalized;
@@ -1111,6 +1131,8 @@ export class SubscriptionStore {
           defaultCurrency: fallsBack
             ? this.currencyRegistry.listSelectable()[0]?.code ?? this.data.settings.defaultCurrency
             : this.currencyRegistry.getDefault().code,
+          previousDefaultCurrency,
+          usedBy,
           dryRun: true,
         });
       }
@@ -1128,10 +1150,19 @@ export class SubscriptionStore {
         outcome,
         currency: removed,
         defaultCurrency: this.data.settings.defaultCurrency,
+        previousDefaultCurrency,
+        usedBy,
         dryRun: false,
       }));
     }, () => undefined, CURRENCY_SUBJECT);
     return result;
+  }
+
+  private currencyUsage(code: string): number {
+    const normalized = normalizeCurrencyCode(code);
+    return this.data.subscriptions.filter(
+      (item) => normalizeCurrencyCode(item.price.currencyCode) === normalized
+    ).length;
   }
 
   private requireCustomCurrency(code: string): CurrencyMeta {
@@ -1503,13 +1534,13 @@ export class SubscriptionStore {
   }
 
   async deleteSubscription(id: string): Promise<void> {
-    let effects: DeleteEffects | null = null;
+    const effects: DeleteEffects = { cancelledIntent: null };
 
     try {
       await this.mutateAndSave(
         () => {
           if (!this.findItem(id)) return false;
-          effects = this.applyDelete(id);
+          this.applyDelete(id, effects);
           return true;
         },
         (changed) => changed,
@@ -1534,7 +1565,7 @@ export class SubscriptionStore {
     id: string,
     options: SubscriptionCommandOptions = {}
   ): Promise<SubscriptionCommandResult> {
-    let effects: DeleteEffects | null = null;
+    const effects: DeleteEffects = { cancelledIntent: null };
     try {
       const { result } = await this.runCommandTransaction<SubscriptionCommandResult>((beginMutation) => {
         if (this.disposed) throw this.unavailable();
@@ -1548,7 +1579,7 @@ export class SubscriptionStore {
         if (options.dryRun) return this.noChange(removed);
 
         beginMutation();
-        effects = this.applyDelete(id);
+        this.applyDelete(id, effects);
         return {
           persistedChanged: true,
           runtimeChanged: false,
@@ -1565,23 +1596,22 @@ export class SubscriptionStore {
   }
 
   /** Removes a record and everything keyed to it; must run inside a write slot. */
-  private applyDelete(id: string): DeleteEffects {
-    const cancelledIntent = this.clearDisableIntent(id);
-    const ownerToken = ++this.nextProvisionalToken;
-    this.provisionalAbsences.set(id, ownerToken);
+  private applyDelete(id: string, effects: DeleteEffects): void {
+    effects.cancelledIntent = this.clearDisableIntent(id);
+    effects.ownerToken = ++this.nextProvisionalToken;
+    this.provisionalAbsences.set(id, effects.ownerToken);
     this.nextIconRevision(id);
     const item = this.findItem(id);
     if (item) this.iconService.clearIcon(item);
     this.data.subscriptions = this.data.subscriptions.filter((entry) => entry.id !== id);
     this.pruneUnusedArchivedCustomCurrencies();
-    return { cancelledIntent, ownerToken };
   }
 
-  private reinstateDeletedIntent(id: string, effects: DeleteEffects | null): void {
+  private reinstateDeletedIntent(id: string, effects: DeleteEffects): void {
     // A pending disable from before the delete is only reinstated when no
     // parked GUI reconciliation is queued for this id; the reconciliation
     // resolves the authoritative record state in its own queue slot.
-    const cancelledIntent = effects?.cancelledIntent;
+    const cancelledIntent = effects.cancelledIntent;
     if (
       !this.disposed && !this.incompatibleDataError &&
       cancelledIntent && !this.absenceReconcileIds.has(id) &&
@@ -1599,10 +1629,10 @@ export class SubscriptionStore {
     this.guiActionSequences.delete(id);
   }
 
-  private releaseDeleteMarker(id: string, effects: DeleteEffects | null): void {
+  private releaseDeleteMarker(id: string, effects: DeleteEffects): void {
     // Only the owning execution clears its marker: a newer same-id delete may
     // already have established the next marker before this cleanup resumed.
-    if (effects && this.provisionalAbsences.get(id) === effects.ownerToken) {
+    if (effects.ownerToken !== undefined && this.provisionalAbsences.get(id) === effects.ownerToken) {
       this.provisionalAbsences.delete(id);
     }
   }

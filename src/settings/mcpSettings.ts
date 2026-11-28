@@ -34,8 +34,8 @@ export interface McpSettingsContext {
   getDocument: () => Document;
   /** Called after the enabled state or port changes, to re-render the tab. */
   refresh: () => void;
-  /** Collects listeners to drop when the tab hides or re-renders. */
-  onCleanup: (cleanup: () => void) => void;
+  /** Keeps one live status listener, replacing the previous one; the tab drops it on hide. */
+  trackStatusListener: (unsubscribe: () => void) => void;
 }
 
 export function mcpSettingsGroup<K extends string>(context: McpSettingsContext): SettingDefinitionItem<K> {
@@ -47,7 +47,7 @@ export function mcpSettingsGroup<K extends string>(context: McpSettingsContext):
   const renderStatus = (setting: Setting) => {
     const update = (): void => { setting.setDesc(describeMcpStatus(controller.getStatus())); };
     update();
-    context.onCleanup(controller.subscribe(update));
+    context.trackStatusListener(controller.subscribe(update));
   };
 
   return {
@@ -61,7 +61,9 @@ export function mcpSettingsGroup<K extends string>(context: McpSettingsContext):
           setting.addToggle((toggle) => toggle
             .setValue(config.enabled)
             .onChange((enabled) => {
-              void controller.setEnabled(enabled).finally(() => context.refresh());
+              void controller.setEnabled(enabled)
+                .catch((error) => console.error("Failed to change the MCP server:", error))
+                .finally(() => context.refresh());
             }));
         },
       },
@@ -86,7 +88,9 @@ export function mcpSettingsGroup<K extends string>(context: McpSettingsContext):
                 new Notice("Enter a port between 1024 and 65535.");
                 return;
               }
-              void controller.setPort(port).finally(() => context.refresh());
+              void controller.setPort(port)
+                .catch((error) => console.error("Failed to change the MCP port:", error))
+                .finally(() => context.refresh());
             }));
         },
       },

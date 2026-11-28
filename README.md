@@ -73,7 +73,7 @@ pi mcp add subscriptions --url http://127.0.0.1:27250/mcp --bearer-token-env-var
 
 Agents can preview any change with `dryRun` before saving it. **Deleting a subscription is permanent**; to stop counting it, ask the agent to pause it instead. Totals stay separate per currency, with no conversion.
 
-**Privacy and security:** the server is off by default and available on desktop only. When enabled, it runs only while Obsidian is open, listens on your computer only (`127.0.0.1`), and answers only requests that carry your access token. It makes no outgoing connections. The token is kept in Obsidian's secret storage, and the on/off state and port are saved on this device only, so they are not synced or included in backups. Claude Code saves the token in its own configuration; use **Regenerate token** in the settings to revoke access for all connected agents.
+**Privacy and security:** the server is off by default and available on desktop only. When enabled, it runs only while Obsidian is open, listens on your computer only (`127.0.0.1`), and answers only requests that carry your access token. The server makes no outgoing connections; as in the app, adding a service URL can fetch its icon when icon downloads are enabled. The token is kept in Obsidian's secret storage, and the on/off state and port are saved on this device only, so they are not synced or included in backups. Claude Code saves the token in its own configuration; use **Regenerate token** in the settings to revoke access for all connected agents.
 
 ## Alternatives
 

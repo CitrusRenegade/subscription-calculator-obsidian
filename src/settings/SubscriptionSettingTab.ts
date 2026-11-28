@@ -45,19 +45,20 @@ function downloadJson(document: Document, filename: string, contents: string): v
 }
 
 export class SubscriptionSettingTab extends PluginSettingTab {
-  private readonly renderCleanups: Array<() => void> = [];
+  private statusUnsubscribe: (() => void) | null = null;
 
   constructor(app: App, private readonly plugin: SubscriptionCalculatorPlugin) {
     super(app, plugin);
   }
 
   hide(): void {
-    this.dropRenderListeners();
+    this.replaceStatusListener(null);
     super.hide();
   }
 
-  private dropRenderListeners(): void {
-    for (const cleanup of this.renderCleanups.splice(0)) cleanup();
+  private replaceStatusListener(unsubscribe: (() => void) | null): void {
+    this.statusUnsubscribe?.();
+    this.statusUnsubscribe = unsubscribe;
   }
 
   private agentSettings(): SettingDefinitionItem<keyof PluginSettings>[] {
@@ -67,7 +68,7 @@ export class SubscriptionSettingTab extends PluginSettingTab {
       controller,
       getDocument: () => this.containerEl.ownerDocument,
       refresh: () => this.update(),
-      onCleanup: (cleanup) => this.renderCleanups.push(cleanup),
+      trackStatusListener: (unsubscribe) => this.replaceStatusListener(unsubscribe),
     })];
   }
 
@@ -124,8 +125,6 @@ export class SubscriptionSettingTab extends PluginSettingTab {
   }
 
   getSettingDefinitions(): SettingDefinitionItem<keyof PluginSettings>[] {
-    // A re-render replaces every rendered item, so their live listeners go too.
-    this.dropRenderListeners();
     const currencyOptions = this.plugin.currencyRegistry
       .listSelectable()
       .reduce<Record<string, string>>((options, currency) => {

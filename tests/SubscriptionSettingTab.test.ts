@@ -256,6 +256,18 @@ describe("AI agents (MCP) settings", () => {
     expect(controller.listeners.size).toBe(0);
   });
 
+  it("keeps a single status listener across repeated renders and definition reads", () => {
+    const { tab, controller, renderSetting } = setupWithMcp();
+
+    renderSetting("Status");
+    tab.getSettingDefinitions();
+    const latest = renderSetting("Status");
+    controller.emit({ state: "starting", port: 27250 });
+
+    expect(controller.listeners.size).toBe(1);
+    expect(latest.descEl.textContent).toBe("Starting on port 27250…");
+  });
+
   it("applies only a valid port", async () => {
     const { tab, controller, renderSetting } = setupWithMcp();
     const setting = renderSetting("Port");

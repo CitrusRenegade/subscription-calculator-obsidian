@@ -89,7 +89,7 @@ export async function startMcpHttpServer(options: McpHttpServerOptions): Promise
     registerSubscriptionTools(server, options.ops);
     return server;
   }, {
-    // Default "auto" mode: tools emit no progress, so every result is a single JSON body.
+    // Default response mode: results are never preceded by progress or log messages.
     maxRequestBodySize: MAX_REQUEST_BODY_SIZE,
     onerror: (error) => console.debug("MCP request rejected:", error.message),
   });

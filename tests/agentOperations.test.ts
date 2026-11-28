@@ -283,6 +283,28 @@ describe("agent writes", () => {
     expect(save).toHaveBeenCalledTimes(saves + 1); expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("reports the previous record's pending disable in its effective status", async () => {
+    useRecordedTimers();
+    const { ops, store } = setup();
+    const id = (await ops.createSubscription({ name: "Grace", price: "1" })).subscription.id!;
+    await store.setSubscriptionEnabled(id, false);
+
+    const { previous } = await ops.updateSubscription({ id, name: "Renamed" });
+
+    expect(previous).toMatchObject({ status: "enabled", effectiveStatus: "disabled", inDisableGracePeriod: true, nextPaymentDate: null });
+  });
+
+  it("reports a removed default currency as the default it was", async () => {
+    const { data, ops } = setup();
+    const code = (await ops.createCustomCurrency({ label: "Pts", scale: 0 })).currency.code!;
+    data.settings.defaultCurrency = code;
+
+    for (const dryRun of [true, false]) {
+      const removed = await ops.deleteCustomCurrency(code, { dryRun });
+      expect(removed).toMatchObject({ defaultCurrency: "USD", currency: { code, isDefault: true } });
+    }
+  });
+
   it("runs an update issued during an unresolved GUI delete against the settled record", async () => {
     const saves = saveGate(pendingReleases, 2);
     const { data, ops, store } = setup(saves.save);

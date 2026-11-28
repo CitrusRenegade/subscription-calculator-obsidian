@@ -72,6 +72,22 @@ describe("deleteSubscriptionCommand", () => {
     expect(setTimeout).toHaveBeenCalledTimes(2);
   });
 
+  it.each(["gui", "agent"] as const)("keeps a pending disable and releases its marker when a %s delete throws midway", async (kind) => {
+    stubWindowTimers();
+    const { data, icons, store } = quietFixture();
+    await store.setSubscriptionEnabled("ab1", false);
+    const clear = vi.spyOn(icons, "clearIcon").mockImplementationOnce(() => { throw new Error("icon cache broken"); });
+
+    const deleting = kind === "gui" ? store.deleteSubscription("ab1") : store.deleteSubscriptionCommand("ab1");
+    await expect(deleting).rejects.toBeDefined();
+
+    expect(data.subscriptions[0]?.id).toBe("ab1");
+    expect(store.getEnabledSubscriptions()).toHaveLength(0);
+    clear.mockRestore();
+    await store.deleteSubscriptionCommand("ab1");
+    expect(data.subscriptions).toEqual([]);
+  });
+
   it("deletes a record whose disable is still undoable and drops its intent", async () => {
     const { clearTimeout } = stubWindowTimers();
     const { data, store } = quietFixture();
