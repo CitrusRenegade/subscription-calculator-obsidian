@@ -337,3 +337,29 @@ describe("subscription backup", () => {
     expect(current.iconCache["__proto__"]?.cacheKey).toBe("__proto__");
   });
 });
+
+describe("store backup export", () => {
+  it("restores exported settings, custom currencies and IDs without icon caches", async () => {
+    const { storeFixture } = await import("./helpers/storeFixture");
+    const source = storeFixture();
+    await source.store.addSubscription({ name: "Kept", priceText: "1", currencyCode: "USD", billingPeriod: "monthly", icon: { mode: "none" } });
+    source.data.customCurrencies.push({ code: "TOK", label: "TOKEN", scale: 2, source: "custom", isArchived: true });
+    source.data.subscriptions[0].price.currencyCode = "TOK";
+    source.data.subscriptions[0].icon = { mode: "auto", cacheKey: "private-cache" };
+    source.data.iconCache["private-cache"] = { cacheKey: "private-cache", sourceUrl: "https://example.com/icon",
+      serviceDomain: "example.com", dataUrl: "private", contentType: "image/png", fetchedOn: "2026-01-01" };
+    source.data.settings.showDisabled = false;
+
+    const backup = await source.store.exportBackupJson();
+
+    expect(backup).not.toContain("private-cache");
+    expect(backup).not.toContain("iconCache");
+    const parsed = parseBackup(backup);
+    expect(parsed.data.settings).toEqual(source.data.settings);
+    expect(parsed.data.customCurrencies).toEqual(source.data.customCurrencies);
+    const target = storeFixture();
+    await target.store.restoreBackupJson(backup, () => true);
+    expect(await target.store.readSnapshot()).toMatchObject({ data: parsed.data });
+    for (const store of [source.store, target.store]) store.dispose();
+  });
+});

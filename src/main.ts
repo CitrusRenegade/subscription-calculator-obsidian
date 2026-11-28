@@ -7,7 +7,6 @@ import {
   classifyStoredPluginData,
   compatibilityErrorFor,
 } from "./data/dataCompatibility";
-import { exportBackup, registerSubscriptionCli } from "./cli/subscriptions";
 import { migratePluginData } from "./data/migrations";
 import { IconService } from "./icons/IconService";
 import { DataBackedCurrencyRegistry } from "./money/CurrencyRegistry";
@@ -96,7 +95,6 @@ export default class SubscriptionCalculatorPlugin extends Plugin {
     );
 
     this.addSettingTab(new SubscriptionSettingTab(this.app, this));
-    registerSubscriptionCli(this, this.store, this.currencyRegistry);
 
     this.addRibbonIcon("receipt-text", "Open subscriptions", () => {
       void this.openSubscriptions();
@@ -217,7 +215,7 @@ export default class SubscriptionCalculatorPlugin extends Plugin {
   }
 
   exportBackupJson(): Promise<string> {
-    return exportBackup(this.store);
+    return this.store.exportBackupJson();
   }
 
   async restoreBackupJson(

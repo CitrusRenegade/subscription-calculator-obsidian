@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import SubscriptionCalculatorPlugin from "../src/main";
 import { StoredDataCompatibilityError } from "../src/data/dataCompatibility";
 import { openModalInDocument } from "../src/ui/components/openModalInDocument";
+import { toAgentErrorDetail } from "../src/agent/operations";
 vi.mock("../src/ui/components/openModalInDocument", () => ({ openModalInDocument: vi.fn() }));
 
 interface LifecyclePlugin {
@@ -107,10 +108,6 @@ describe("plugin startup", () => {
     await expect(plugin.onload()).resolves.toBeUndefined();
 
     expect(plugin.registeredViewTypes).toEqual(["subscription-calculator-view"]);
-    expect([...plugin.cliHandlers.keys()]).toEqual([
-      "subscription-calculator:list", "subscription-calculator:get", "subscription-calculator:export",
-      "subscription-calculator:new", "subscription-calculator:set", "subscription-calculator:currencies", "subscription-calculator:summary",
-    ]);
     expect(notices.messages).toEqual(["Saved-data cleanup failed"]);
     expect(error).toHaveBeenCalledWith(
       "Failed to clean up saved subscription data:",
@@ -229,11 +226,10 @@ describe("plugin startup", () => {
       expect(notices.messages).toEqual([]);
       expect(disk).toBe(legacy);
 
-      // CLI reads report the stable compatibility code instead of stale data.
-      const listHandler = plugin.cliHandlers.get("subscription-calculator:list") as
-        (params: Record<string, string>) => Promise<string>;
-      const response = JSON.parse(await listHandler({ format: "json" })) as Record<string, unknown>;
-      expect(response).toMatchObject({ ok: false, error: { code: "DATA_SCHEMA_UNSUPPORTED" } });
+      // Agent reads report the stable compatibility code instead of stale data.
+      const reading = (plugin.store as unknown as { readSnapshot(): Promise<unknown> }).readSnapshot();
+      const readError = await reading.then(() => null, (cause: unknown) => cause);
+      expect(toAgentErrorDetail(readError, "list")).toMatchObject({ code: "DATA_SCHEMA_UNSUPPORTED" });
 
       plugin.onunload();
       expect(disk).toBe(legacy);

@@ -15,7 +15,7 @@ function token(overrides: Partial<CurrencyMeta> = {}): CurrencyMeta {
   return { code: "TOK", label: "TOKEN", amountMarker: "T", scale: 2, source: "custom", ...overrides };
 }
 
-function quietFixture(save = vi.fn(async () => undefined), data = buildData()) {
+function quietFixture(save: () => Promise<void> = vi.fn(async () => undefined), data = buildData()) {
   data.settings.faviconProvider = "none";
   const f = fixture(data, save, fixedClock);
   const notify = vi.fn();
