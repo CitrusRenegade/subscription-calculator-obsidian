@@ -4,6 +4,7 @@ import type { App as ObsidianApp } from "obsidian";
 import type { SubscriptionStore } from "../src/data/SubscriptionStore";
 import { BuiltinCurrencyRegistry } from "../src/money/CurrencyRegistry";
 import { EditSubscriptionModal } from "../src/ui/EditSubscriptionModal";
+import { StoredDataCompatibilityError } from "../src/data/dataCompatibility";
 import { App, Notice, changeInput, changeSelect, findButton, findSetting, installObsidianDomHelpers, resetObsidianDom } from "./helpers/obsidianDom";
 import { sub } from "./helpers/subscriptionFactory";
 import type { CachedIcon } from "../src/types";
@@ -276,5 +277,26 @@ describe("EditSubscriptionModal", () => {
     await vi.waitFor(() => expect(Notice.messages).toContain("disk full"));
     expect(modal.contentEl.isConnected).toBe(true);
     expect(findButton(modal.contentEl, "Save").disabled).toBe(false);
+  });
+  it("reports a compatibility block without a caller notice or retry hint", async () => {
+    const compat = new StoredDataCompatibilityError(
+      "DATA_SCHEMA_UNSUPPORTED",
+      "Subscription Calculator found subscription data saved with data schema 6.",
+      6
+    );
+    const modal = openModal({
+      refreshIcon: vi.fn().mockRejectedValue(compat),
+      updateSubscription: vi.fn().mockRejectedValue(compat),
+    });
+    changeInput(findSetting(modal.contentEl, "Name").texts[0].inputEl, "Draft");
+    findButton(modal.contentEl, "Refresh icon").click();
+    await vi.waitFor(() => expect(modal.contentEl.textContent).toContain(compat.message));
+    expect(modal.contentEl.textContent).not.toContain("Try again.");
+    expect(Notice.messages).toEqual([]);
+
+    findButton(modal.contentEl, "Save").click();
+    await vi.waitFor(() => expect(findButton(modal.contentEl, "Save").disabled).toBe(false));
+    expect(Notice.messages).toEqual([]);
+    expect(modal.contentEl.isConnected).toBe(true);
   });
 });

@@ -24,6 +24,7 @@ import { moneyToInputValue } from "../money/formatMoney";
 import { parseMoneyInput } from "../money/parseMoneyInput";
 import { calculateTotalsByCurrency } from "../money/totals";
 import { restoreBackupData, type BackupImportReport } from "./backup";
+import { StoredDataCompatibilityError } from "./dataCompatibility";
 import { getCurrencySelectLabel } from "../money/currencyDisplay";
 import {
   type CustomCurrencyInput,
@@ -189,6 +190,13 @@ export class SubscriptionStore {
   private readonly restoreEra = new Map<string, number>();
   private writeQueue: Promise<void> = Promise.resolve();
   private disposed = false;
+  /**
+   * Latched ready -> blocked state after incompatible or unreadable persisted
+   * data was detected. Set once by the plugin boundary; a blocked store rejects
+   * every queued operation (writes, queries, previews, restores) with the same
+   * typed error, never persists, and never presents stale projected data.
+   */
+  private incompatibleDataError: StoredDataCompatibilityError | null = null;
   /** True while a disable-expiry failure episode has already notified the user. */
   private saveFailureNoticeShown = false;
   private iconEpoch = 0;
@@ -215,12 +223,43 @@ export class SubscriptionStore {
 
   dispose(): void {
     this.disposed = true;
+    // A blocked store performs no write during shutdown: pending intents were
+    // already canceled without persisting when the block latched.
+    if (this.incompatibleDataError) {
+      this.listeners.clear();
+      return;
+    }
     if (this.statusIntents.size) {
       void this.flushDisableGracePeriods().catch((error) => {
         console.error("Failed to save delayed subscription changes:", error);
       });
     }
     this.listeners.clear();
+  }
+
+  /**
+   * One-way ready -> blocked transition, owned by the plugin's compatibility
+   * boundary. Cancels pending disable intents and timers WITHOUT persisting
+   * them, and notifies views so they stop presenting projected data.
+   */
+  blockForIncompatibleData(error: StoredDataCompatibilityError): void {
+    if (this.incompatibleDataError) return;
+    this.incompatibleDataError = error;
+    for (const intent of this.statusIntents.values()) {
+      window.clearTimeout(intent.timeoutId);
+    }
+    this.statusIntents.clear();
+    this.restoreEra.clear();
+    this.notify();
+  }
+
+  /** The latched compatibility failure, or null while the store is writable. */
+  getBlockedCompatibilityError(): StoredDataCompatibilityError | null {
+    return this.incompatibleDataError;
+  }
+
+  private assertNotBlocked(): void {
+    if (this.incompatibleDataError) throw this.incompatibleDataError;
   }
 
   async flushDisableGracePeriods(): Promise<void> {
@@ -270,6 +309,7 @@ export class SubscriptionStore {
           if (item && previous) Object.assign(item, previous);
           if (
             !this.disposed &&
+            !this.incompatibleDataError &&
             !this.statusIntents.has(id) &&
             (this.guiActionSequences.get(id) ?? 0) === intent.actionSequence &&
             this.statusGenerations.get(id) === generation
@@ -296,7 +336,13 @@ export class SubscriptionStore {
   }
 
   private enqueueWrite<T>(operation: () => T | Promise<T>): Promise<T> {
-    const queued = this.writeQueue.then(operation);
+    // The single blocked-store choke point: queued writes, queries, previews
+    // and restores all execute here, so one check rejects them with the typed
+    // compatibility error while the queue chain itself keeps draining.
+    const queued = this.writeQueue.then(() => {
+      this.assertNotBlocked();
+      return operation();
+    });
     this.writeQueue = queued.then(
       () => undefined,
       () => undefined
@@ -735,7 +781,7 @@ export class SubscriptionStore {
             // A later failure reinstates the intent under a fresh monotonic
             // identity with its original deadline; counters are never rewound.
             reinstate = () => {
-              if (this.disposed || this.statusIntents.has(id)) return;
+              if (this.disposed || this.incompatibleDataError || this.statusIntents.has(id)) return;
               if ((this.guiActionSequences.get(id) ?? 0) !== statusToken.sequence) return;
               this.scheduleDisableIntent(id, this.nextStatusGeneration(id), consumedDeadline);
             };
@@ -884,6 +930,8 @@ export class SubscriptionStore {
 
   /** Network work is never awaited by financial commands; revision/epoch guards protect it. */
   private queueBackgroundIcon(id: string): void {
+    // Background icon work stops silently once the compatibility block latched.
+    if (this.incompatibleDataError) return;
     void this.fetchAndCommitIcon(id, true).catch((error) => {
       console.warn("Failed to fetch subscription icon:", error);
     });
@@ -1098,7 +1146,7 @@ export class SubscriptionStore {
       this.pruneUnusedArchivedCustomCurrencies();
       return true;
     }, (changed) => changed, true, () => {
-      if (consumedIntent && !this.disposed && !this.statusIntents.has(id) &&
+      if (consumedIntent && !this.disposed && !this.incompatibleDataError && !this.statusIntents.has(id) &&
         (this.guiActionSequences.get(id) ?? 0) === statusSequence &&
         this.datasetGeneration === datasetGeneration) {
         this.scheduleDisableIntent(id, this.nextStatusGeneration(id), consumedIntent.deadline);
@@ -1108,7 +1156,7 @@ export class SubscriptionStore {
   }
 
   async setSubscriptionEnabled(id: string, enabled: boolean): Promise<void> {
-    if (this.disposed) return;
+    if (this.disposed || this.incompatibleDataError) return;
 
     if (enabled) {
       const item = this.findItem(id);
@@ -1162,7 +1210,7 @@ export class SubscriptionStore {
       }, (changed) => changed, true, () => {
         // A failed enable reinstates the intent it consumed under a fresh monotonic
         // identity, keeping the original deadline; counters are never rewound.
-        if (!supersededIntent || this.disposed || this.statusIntents.has(id)) return;
+        if (!supersededIntent || this.disposed || this.incompatibleDataError || this.statusIntents.has(id)) return;
         if ((this.guiActionSequences.get(id) ?? 0) !== actionSequence) return;
         this.scheduleDisableIntent(id, this.nextStatusGeneration(id), supersededIntent.deadline);
       });
@@ -1263,7 +1311,7 @@ export class SubscriptionStore {
    * a fresh interval on save failure — rate-limited, never a tight retry loop.
    */
   private expireDisableIntent(id: string, generation: number): void {
-    if (this.disposed) return;
+    if (this.disposed || this.incompatibleDataError) return;
     const intent = this.statusIntents.get(id);
     if (
       !intent || intent.generation !== generation ||
@@ -1294,7 +1342,7 @@ export class SubscriptionStore {
         // Rollback runs inside the owning queue slot, before any newer queued
         // command: the intent is reinstated so newer intents always win, and the
         // retry is rate-limited without rewriting the user's original deadline.
-        if (this.disposed || this.statusIntents.has(id)) return;
+        if (this.disposed || this.incompatibleDataError || this.statusIntents.has(id)) return;
         if ((this.guiActionSequences.get(id) ?? 0) !== intent.actionSequence) return;
         if (intent.datasetGeneration !== this.datasetGeneration) return;
         if (intent.deadline > this.clock.now().getTime()) {
@@ -1346,7 +1394,8 @@ export class SubscriptionStore {
           // parked GUI reconciliation is queued for this id; the reconciliation
           // resolves the authoritative record state in its own queue slot.
           if (
-            !this.disposed && cancelledIntent && !this.absenceReconcileIds.has(id) &&
+            !this.disposed && !this.incompatibleDataError &&
+            cancelledIntent && !this.absenceReconcileIds.has(id) &&
             !this.statusIntents.has(id) &&
             this.findItem(id)?.status === "enabled"
           ) {
@@ -1393,6 +1442,12 @@ export class SubscriptionStore {
         if (await this.fetchAndCommitIcon(item.id, false, requests, true, { epoch: batch.epoch, revision })) summary.refreshed++;
         else summary.skipped++;
       } catch (error) {
+        if (error instanceof StoredDataCompatibilityError) {
+          // A compatibility fence hit by an in-flight commit is not an
+          // ordinary icon failure: stop the batch and let the typed error
+          // reach the caller (the boundary already latched and notified).
+          throw error;
+        }
         console.warn(`Failed to refresh subscription icon for ${item.name}:`, error);
         summary.failed++;
       }
@@ -1485,7 +1540,7 @@ export class SubscriptionStore {
       const current = this.findItem(id);
       // Exempt from the central disposed policy: background icon work is
       // discarded silently after disposal, never surfaced as an error.
-      if (this.disposed || !current || this.iconEpoch !== intent.epoch ||
+      if (this.incompatibleDataError || this.disposed || !current || this.iconEpoch !== intent.epoch ||
           this.iconRevisions.get(id) !== intent.revision ||
           current.serviceUrl !== intent.item.serviceUrl ||
           current.icon.mode !== intent.item.icon.mode ||

@@ -1,6 +1,7 @@
 import { UnsavedChangesModal } from "./components/UnsavedChangesModal";
 import { focusFirstInvalid } from "./components/FormFieldFeedback";
 import { App, Notice, ButtonComponent } from "obsidian";
+import { StoredDataCompatibilityError } from "../data/dataCompatibility";
 import type { SubscriptionStore } from "../data/SubscriptionStore";
 import type { CurrencyRegistry } from "../money/CurrencyRegistry";
 import type { SubscriptionItem, SubscriptionViewItem } from "../types";
@@ -72,8 +73,25 @@ export class EditSubscriptionModal extends UnsavedChangesModal {
         );
       }
     }, action === "save"
-      ? { onError: (e) => new Notice(e instanceof Error ? e.message : "Failed to save subscription") }
-      // A refresh keeps the draft editable and reports its result inline.
-      : { lock: "none", onError: () => this.fields.setRefreshResult("Could not refresh the website icon. Try again.") });
+      ? {
+          // A compatibility block surfaces once via the central transition
+          // Notice and the blocked view; a caller Notice would duplicate the
+          // transition and spam every retry from this still-open form.
+          onError: (e) => {
+            if (e instanceof StoredDataCompatibilityError) return;
+            new Notice(e instanceof Error ? e.message : "Failed to save subscription");
+          },
+        }
+      // A refresh keeps the draft editable and reports its result inline; a
+      // blocked store shows the typed message, not a retryable-failure hint.
+      : {
+          lock: "none",
+          onError: (cause) =>
+            this.fields.setRefreshResult(
+              cause instanceof StoredDataCompatibilityError
+                ? cause.message
+                : "Could not refresh the website icon. Try again."
+            ),
+        });
   }
 }

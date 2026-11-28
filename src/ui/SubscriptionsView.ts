@@ -118,6 +118,18 @@ export class SubscriptionsView extends ItemView {
     this.displayedDay = todayLocalDate();
     this.cleanupCardObservers();
     this.disconnectSummaryObservers();
+    const blocked = this.store.getBlockedCompatibilityError();
+    if (blocked) {
+      // Never present stale projected data: until the plugin is reloaded on
+      // supported data, the view shows the typed incompatibility message.
+      this.cleanupSummaryOverlay();
+      this.contentEl.empty();
+      this.contentEl.createDiv(
+        { cls: "subscription-calculator-incompatible" },
+        (message) => message.createEl("p", { text: blocked.message })
+      );
+      return;
+    }
     const container = this.contentEl;
     const settings = this.getSettings();
     const displayPrecision = settings.moneyDisplayPrecision;

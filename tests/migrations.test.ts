@@ -4,6 +4,7 @@ import {
   MAX_CUSTOM_BILLING_PERIOD_DAYS,
 } from "../src/constants";
 import { migratePluginData } from "../src/data/migrations";
+import { classifyStoredPluginData } from "../src/data/dataCompatibility";
 import { DEFAULT_SETTINGS } from "../src/data/defaultData";
 import { sub } from "./helpers/subscriptionFactory";
 import { withProtoKey } from "./helpers/protoKey";
@@ -217,5 +218,57 @@ describe("plugin data migrations", () => {
     });
 
     expect(data.subscriptions.map((item) => item.id)).toEqual(["duplicate"]);
+  });
+});
+
+describe("persisted plugin data classifier", () => {
+  it("classifies an absent file as fresh", () => {
+    expect(classifyStoredPluginData(null)).toEqual({ kind: "fresh" });
+  });
+
+  it("classifies an unreadable load result as unreadable", () => {
+    expect(classifyStoredPluginData(undefined)).toEqual({ kind: "unreadable" });
+  });
+
+  it("keeps data without an own schemaVersion on the legacy path", () => {
+    expect(classifyStoredPluginData({})).toEqual({ kind: "supported", version: null });
+    // An inherited (not own) schemaVersion must not count as a present version.
+    const inherited = Object.create({ schemaVersion: 9 }) as Record<string, unknown>;
+    expect(classifyStoredPluginData(inherited)).toEqual({ kind: "supported", version: null });
+  });
+
+  it.each([1, 3, 5])("supports present schema version %i", (version) => {
+    expect(classifyStoredPluginData({ schemaVersion: version })).toEqual({
+      kind: "supported",
+      version,
+    });
+  });
+
+  it.each([6, 7, 99])("rejects future schema version %i as unsupported", (version) => {
+    expect(classifyStoredPluginData({ schemaVersion: version })).toEqual({
+      kind: "unsupported",
+      version,
+    });
+  });
+
+  it.each([
+    ["a string version", "6"],
+    ["a fractional version", 5.5],
+    ["a zero version", 0],
+    ["a negative version", -1],
+    ["a boolean version", true],
+    ["a null version", null],
+    ["an unsafe magnitude", Number.MAX_SAFE_INTEGER + 1],
+  ])("treats %s as invalid", (_label, version) => {
+    expect(classifyStoredPluginData({ schemaVersion: version })).toEqual({ kind: "invalid" });
+  });
+
+  it.each([
+    ["a string root", "text"],
+    ["a number root", 42],
+    ["an array root", []],
+    ["a boolean root", false],
+  ])("treats %s as invalid", (_label, root) => {
+    expect(classifyStoredPluginData(root)).toEqual({ kind: "invalid" });
   });
 });

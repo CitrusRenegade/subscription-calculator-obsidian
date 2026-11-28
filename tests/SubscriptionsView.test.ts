@@ -17,6 +17,7 @@ function setup(app = new App()) {
   const store = {
     subscribe: (callback: () => void) => { callbacks.add(callback); return () => callbacks.delete(callback); },
     getTotalsByCurrency: () => [], getVisibleSubscriptions: () => items, getEnabledSubscriptions: () => items,
+    getBlockedCompatibilityError: (): null => null,
     updateSubscription: vi.fn().mockResolvedValue(undefined), updateSettings: vi.fn().mockResolvedValue(undefined),
   };
   const registry = new DataBackedCurrencyRegistry(() => data.settings.defaultCurrency, () => data.customCurrencies);

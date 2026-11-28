@@ -7,6 +7,7 @@ import {
   type SettingDefinitionItem,
 } from "obsidian";
 import type SubscriptionCalculatorPlugin from "../main";
+import { StoredDataCompatibilityError } from "../data/dataCompatibility";
 import { CustomCurrencyModal, getCurrencyPreviewAmount } from "./CustomCurrencyModal";
 import { openModalInDocument } from "../ui/components/openModalInDocument";
 import {
@@ -83,9 +84,19 @@ export class SubscriptionSettingTab extends PluginSettingTab {
       this.update();
     } catch (error) {
       console.error("Failed to save setting:", error);
-      new Notice("Failed to save setting");
+      this.noticeFailure(error, "Failed to save setting");
       this.update();
     }
+  }
+
+  /**
+   * Compatibility blocks surface once via the central transition Notice and
+   * the blocked view; a caller Notice would duplicate the transition and spam
+   * every latched attempt. Ordinary failures keep their existing wording.
+   */
+  private noticeFailure(error: unknown, fallback: string): void {
+    if (error instanceof StoredDataCompatibilityError) return;
+    new Notice(fallback);
   }
 
   getSettingDefinitions(): SettingDefinitionItem<keyof PluginSettings>[] {
@@ -178,7 +189,7 @@ export class SubscriptionSettingTab extends PluginSettingTab {
                     new Notice("Backup downloaded");
                   } catch (error) {
                     console.error("Failed to export backup:", error);
-                    new Notice("Failed to download backup");
+                    this.noticeFailure(error, "Failed to download backup");
                   }
                 })
               );
@@ -248,7 +259,7 @@ export class SubscriptionSettingTab extends PluginSettingTab {
             );
           } catch (error) {
             console.error("Failed to refresh all subscription icons:", error);
-            new Notice("Failed to refresh all icons");
+            this.noticeFailure(error, "Failed to refresh all icons");
           } finally {
             button
               .setButtonText("Refresh all")
@@ -285,7 +296,9 @@ export class SubscriptionSettingTab extends PluginSettingTab {
       this.update();
     } catch (error) {
       console.error("Failed to restore backup:", error);
-      new Notice(error instanceof Error ? error.message : "Failed to restore backup");
+      if (!(error instanceof StoredDataCompatibilityError)) {
+        new Notice(error instanceof Error ? error.message : "Failed to restore backup");
+      }
     } finally {
       button.setButtonText("Restore JSON").setDisabled(false);
     }

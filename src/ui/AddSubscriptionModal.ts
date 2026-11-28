@@ -1,6 +1,7 @@
 import { UnsavedChangesModal } from "./components/UnsavedChangesModal";
 import { App, Notice, Setting, ButtonComponent } from "obsidian";
 import { DEFAULT_CUSTOM_BILLING_PERIOD_DAYS, MAX_CUSTOM_BILLING_PERIOD_DAYS } from "../constants";
+import { StoredDataCompatibilityError } from "../data/dataCompatibility";
 import type { SubscriptionStore } from "../data/SubscriptionStore";
 import type { CurrencyRegistry } from "../money/CurrencyRegistry";
 import { getCurrencySelectLabel } from "../money/currencyDisplay";
@@ -153,6 +154,14 @@ export class AddSubscriptionModal extends UnsavedChangesModal {
         status: this.disabled ? "disabled" : "enabled",
       });
       this.closeAfterSave();
-    }, { onError: (e) => new Notice(e instanceof Error ? e.message : "Failed to add subscription") });
+    }, {
+      onError: (e) => {
+        // A compatibility block surfaces once via the central transition
+        // Notice and the blocked view; a caller Notice would duplicate the
+        // transition and spam every retry from this still-open form.
+        if (e instanceof StoredDataCompatibilityError) return;
+        new Notice(e instanceof Error ? e.message : "Failed to add subscription");
+      },
+    });
   }
 }

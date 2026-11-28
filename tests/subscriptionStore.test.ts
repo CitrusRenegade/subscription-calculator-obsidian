@@ -3,10 +3,14 @@ import { createBackup } from "../src/data/backup";
 import { MAX_CUSTOM_BILLING_PERIOD_DAYS } from "../src/constants";
 import { SubscriptionStore } from "../src/data/SubscriptionStore";
 import { createDefaultData } from "../src/data/defaultData";
+import { StoredDataCompatibilityError } from "../src/data/dataCompatibility";
+import { IconService } from "../src/icons/IconService";
+import { DataBackedCurrencyRegistry } from "../src/money/CurrencyRegistry";
 import type { Clock } from "../src/date/Clock";
 import type { PluginData } from "../src/types";
+import { buildData } from "./helpers/subscriptionFactory";
 import { ownStoreJob, saveGate, storeTest } from "./helpers/storeFixture";
-import { stubWindowTimers } from "./helpers/timers";
+import { stubWindowTimers, useRecordedTimers } from "./helpers/timers";
 
 const { pendingReleases, jobs, fixture } = storeTest();
 
@@ -537,5 +541,151 @@ describe("subscription store", () => {
     await flushing;
     await expect(enabling).rejects.toThrow("enable save failed");
     expect(data.subscriptions[0]?.status).toBe("disabled");
+  });
+});
+
+/**
+ * The blocked store is one-way, so these stores are managed by the tests
+ * themselves instead of the shared teardown (which drains via readSnapshot).
+ */
+describe("persisted-data compatibility barrier", () => {
+  const compatError = new StoredDataCompatibilityError(
+    "DATA_SCHEMA_UNSUPPORTED",
+    "Subscription data uses a newer schema.",
+    6
+  );
+
+  function createUnmanagedStore(
+    data: PluginData,
+    saveData: () => Promise<void> = async () => undefined,
+    icons?: IconService
+  ): SubscriptionStore {
+    const registry = new DataBackedCurrencyRegistry(
+      () => data.settings.defaultCurrency,
+      () => data.customCurrencies
+    );
+    return new SubscriptionStore(
+      data,
+      registry,
+      icons ?? new IconService(data, () => data.settings.faviconProvider),
+      saveData
+    );
+  }
+
+  it("rejects queued writes, queries, previews and blocked restores without saving", async () => {
+    stubWindowTimers();
+    const saves = vi.fn(async () => undefined);
+    const store = createUnmanagedStore(buildData(), saves);
+    const confirmRestore = vi.fn(() => true);
+    store.blockForIncompatibleData(compatError);
+
+    await expect(store.updateSettings(() => undefined)).rejects.toBe(compatError);
+    await expect(store.readSnapshot()).rejects.toBe(compatError);
+    await expect(
+      store.setSubscription("ab1", { name: "X" }, { dryRun: true })
+    ).rejects.toBe(compatError);
+    await expect(store.restoreBackupJson("{}", confirmRestore)).rejects.toBe(compatError);
+    expect(confirmRestore).not.toHaveBeenCalled();
+    expect(saves).not.toHaveBeenCalled();
+    expect(store.getBlockedCompatibilityError()).toBe(compatError);
+  });
+
+  it("rejects an operation queued before the block and never reaches the save", async () => {
+    const gate = saveGate([], 1);
+    const saves = vi.fn(gate.save);
+    const store = createUnmanagedStore(buildData(), saves);
+    // An operation that already entered its slot may finish its entered save.
+    const running = ownStoreJob(jobs, store.updateSubscription("ab1", { name: "Running" }));
+    await gate.started;
+    store.blockForIncompatibleData(compatError);
+    const queued = ownStoreJob(jobs, store.updateSubscription("ab1", { name: "Queued" }));
+
+    gate.open();
+    await running;
+    await expect(queued).rejects.toBe(compatError);
+    expect(saves).toHaveBeenCalledTimes(1);
+    expect(store.getBlockedCompatibilityError()).toBe(compatError);
+  });
+
+  it("cancels pending disable intents without saving, and dispose flushes nothing", async () => {
+    const { fire } = useRecordedTimers();
+    const saves = vi.fn(async () => undefined);
+    const store = createUnmanagedStore(buildData(), saves);
+    const notified = vi.fn();
+    store.subscribe(notified);
+    // A pending disable persists nothing until its expiry, by design.
+    await store.setSubscriptionEnabled("ab1", false);
+    expect(saves).not.toHaveBeenCalled();
+
+    store.blockForIncompatibleData(compatError);
+    expect(notified).toHaveBeenCalled();
+
+    // A timer expiring after the block is a silent no-op: no retry, no save.
+    for (const callback of fire) callback();
+    expect(saves).not.toHaveBeenCalled();
+
+    store.dispose();
+    expect(saves).not.toHaveBeenCalled();
+  });
+
+  it("refuses a GUI disable at the intent entry once blocked", async () => {
+    const { setTimeout } = stubWindowTimers(true);
+    const saves = vi.fn(async () => undefined);
+    const store = createUnmanagedStore(buildData(), saves);
+    store.blockForIncompatibleData(compatError);
+
+    await expect(store.setSubscriptionEnabled("ab1", false)).resolves.toBeUndefined();
+    expect(setTimeout).not.toHaveBeenCalled();
+    expect(saves).not.toHaveBeenCalled();
+  });
+
+  it("stops a bulk icon refresh with the typed error when an in-flight commit hits the fence", async () => {
+    stubWindowTimers();
+    const compatError = new StoredDataCompatibilityError(
+      "DATA_SCHEMA_UNSUPPORTED",
+      "Subscription data uses a newer schema.",
+      6
+    );
+    const saves = vi.fn(async () => {
+      throw compatError;
+    });
+    const data = createDefaultData();
+    for (const id of ["auto1", "auto2"]) {
+      data.subscriptions.push({
+        id,
+        name: id,
+        status: "enabled",
+        price: { amountMinor: 100, currencyCode: "USD" },
+        startDate: undefined,
+        billingPeriod: "monthly",
+        customBillingPeriodDays: undefined,
+        serviceUrl: "https://" + id + ".example.com",
+        icon: { mode: "auto", emoji: undefined, cacheKey: undefined },
+        createdOn: "2026-10-23",
+        updatedOn: "2026-10-23",
+        disabledOn: undefined,
+      });
+    }
+    const cachedIcon = {
+      cacheKey: "k",
+      sourceUrl: "https://x.example.com/favicon.png",
+      serviceDomain: "x.example.com",
+      dataUrl: "data:image/png;base64,icon",
+      contentType: "image/png",
+      fetchedOn: "2026-10-23",
+    };
+    const icons = {
+      getCachedIcon: () => null,
+      getReusableIcon: () => null,
+      fetchAutoIcon: async () => cachedIcon,
+      attachIcon: () => undefined,
+      clearIcon: () => undefined,
+    } as unknown as IconService;
+    const store = createUnmanagedStore(data, saves, icons);
+
+    // The first in-flight commit hits the fence; the batch must stop with the
+    // typed error instead of reporting the block as ordinary failed icons.
+    await expect(store.refreshAllIcons()).rejects.toBe(compatError);
+    expect(saves).toHaveBeenCalledTimes(1);
   });
 });

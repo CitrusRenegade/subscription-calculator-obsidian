@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { App as ObsidianApp } from "obsidian";
-import type { BackupImportReport } from "../src/data/backup";
 import type SubscriptionCalculatorPlugin from "../src/main";
+import type { BackupImportReport } from "../src/data/backup";
 import { SubscriptionSettingTab } from "../src/settings/SubscriptionSettingTab";
+import { StoredDataCompatibilityError } from "../src/data/dataCompatibility";
 import { createDefaultData } from "../src/data/defaultData";
 import { DataBackedCurrencyRegistry } from "../src/money/CurrencyRegistry";
 import { App, Notice, Setting, SettingPage, changeInput, findButton, resetObsidianDom } from "./helpers/obsidianDom";
@@ -144,5 +145,47 @@ describe("SubscriptionSettingTab", () => {
     expect(plugin.restoreBackupJson.mock.calls[0][1](preview)).toBe(true);
     expect(confirm).not.toHaveBeenCalled();
     expect(button.disabled).toBe(false); expect(button.textContent).toBe("Restore JSON");
+  });
+  it("does not duplicate the central compatibility notice or spam latched attempts", async () => {
+    const { tab, plugin } = setup();
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const compat = new StoredDataCompatibilityError(
+      "DATA_SCHEMA_UNSUPPORTED",
+      "Subscription Calculator found subscription data saved with data schema 6.",
+      6
+    );
+    // Transition attempt: the plugin fence shows the central notice, then the
+    // caller catch runs. The caller must not add a second notice.
+    plugin.store.updateSettings.mockImplementationOnce(async () => {
+      new Notice(compat.message);
+      throw compat;
+    });
+    await tab.setControlValue("defaultCurrency", "EUR");
+    expect(Notice.messages).toEqual([compat.message]);
+
+    // Latched attempt: neither a new central notice nor a caller notice.
+    plugin.store.updateSettings.mockRejectedValue(compat);
+    await tab.setControlValue("defaultCurrency", "GBP");
+    expect(Notice.messages).toEqual([compat.message]);
+  });
+  it("reports a blocked bulk icon refresh with the central notice only, no summary or fallback", async () => {
+    const { render, plugin } = setup();
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const compat = new StoredDataCompatibilityError(
+      "DATA_SCHEMA_UNSUPPORTED",
+      "Subscription Calculator found subscription data saved with data schema 6.",
+      6
+    );
+    // The fence latch fires the central notice, then the batch stops with the
+    // typed error; the Settings caller must not add any notice of its own.
+    plugin.store.refreshAllIcons.mockImplementationOnce(async () => {
+      new Notice(compat.message);
+      throw compat;
+    });
+    const button = render("Refresh all icons");
+    button.click();
+    await vi.waitFor(() => expect(button.disabled).toBe(false));
+    expect(Notice.messages).toEqual([compat.message]);
+    expect(button.textContent).toBe("Refresh all");
   });
 });

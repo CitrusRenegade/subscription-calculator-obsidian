@@ -21,7 +21,10 @@ export type StoreCommandErrorCode =
   | "NOT_FOUND"
   | "SAVE_FAILED"
   | "UNAVAILABLE"
-  | "INTERNAL_ERROR";
+  | "INTERNAL_ERROR"
+  | "DATA_SCHEMA_UNSUPPORTED"
+  | "DATA_SCHEMA_INVALID"
+  | "DATA_READ_FAILED";
 
 /** Domain error carrying a stable code; adapters translate it without text matching. */
 export class StoreCommandError extends Error {
