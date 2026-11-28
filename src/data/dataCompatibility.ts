@@ -3,7 +3,7 @@ import { StoreCommandError } from "./subscriptionCommands";
 
 /**
  * Stable codes for persisted-data compatibility failures. They extend the store
- * command error union so every existing CLI/UI channel carries them verbatim
+ * command error union so every agent and UI channel carries them verbatim
  * instead of masking them as ordinary SAVE_FAILED/INTERNAL_ERROR outcomes.
  */
 export type StoredDataCompatibilityCode =

@@ -183,7 +183,7 @@ export class SubscriptionStore {
    * - statusGenerations: monotonic per-record identity; timers and reinstatements
    *   recognize their own era, stale callbacks are dropped, counters never rewind.
    * - guiActionSequences: monotonic per-record GUI action counter; only a later
-   *   GUI action supersedes an earlier CLI status command.
+   *   GUI action supersedes an earlier agent status command.
    * - datasetGeneration: whole-dataset era, bumped when a restore replaces the
    *   data; per-record state from a previous dataset never touches the new one.
    * - provisionalAbsences/absenceReconcileIds: park GUI actions for records
@@ -197,9 +197,9 @@ export class SubscriptionStore {
   /** Timer identity per id; bumped at intent creation and reinstatement, never rewound. */
   private readonly statusGenerations = new Map<string, number>();
   /**
-   * GUI action ordering per id; bumped only by GUI enable/disable invocations. CLI
+   * GUI action ordering per id; bumped only by GUI enable/disable invocations. Agent
    * commands read it as a supersession token, so only a later GUI action supersedes
-   * an earlier CLI command — CLI commands never supersede each other (queue order does).
+   * an earlier agent command — agent commands never supersede each other (queue order does).
    */
   private readonly guiActionSequences = new Map<string, number>();
   /**
@@ -783,7 +783,7 @@ export class SubscriptionStore {
       if (statusToken) {
         // setSubscription builds the token exactly when changes.status is set;
         // only a token-bearing command may consume or supersede a pending intent.
-        // Only a GUI action invoked after this command supersedes it; CLI commands
+        // Only a GUI action invoked after this command supersedes it; agent commands
         // never supersede each other — queue order decides those.
         const superseded = (this.guiActionSequences.get(id) ?? 0) !== statusToken.sequence;
         if (!superseded) {
@@ -1182,7 +1182,7 @@ export class SubscriptionStore {
     options: { requireExisting?: boolean } = {}
   ): Promise<void> {
     let shouldRefreshIcon = false;
-    // Durable form saves follow queue order, like CLI writes. Only a newer card
+    // Durable form saves follow queue order, like agent writes. Only a newer card
     // toggle may supersede their status; invalid saves must not cancel commands.
     const statusSequence = patch.status !== undefined ? (this.guiActionSequences.get(id) ?? 0) : undefined;
     const datasetGeneration = this.datasetGeneration;

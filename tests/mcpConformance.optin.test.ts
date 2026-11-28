@@ -1,0 +1,90 @@
+import { spawn } from "node:child_process";
+import { createServer, request, type IncomingHttpHeaders, type Server } from "node:http";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { createAgentOperations } from "../src/agent/operations";
+import { startMcpHttpServer } from "../src/mcp/httpServer";
+import { storeFixture } from "./helpers/storeFixture";
+
+/**
+ * Opt-in: runs the official MCP conformance scenarios that apply to a
+ * tools-only server. `npm run test:mcp-conformance` (needs network for npx).
+ * The runner cannot send a bearer token, so a local proxy adds it and forwards
+ * every other header untouched, including hostile Host and Origin values.
+ */
+
+const RUNNER = "@modelcontextprotocol/conformance@0.2.0-alpha.12";
+const SCENARIOS = [
+  "server-initialize",
+  "server-stateless",
+  "ping",
+  "tools-list",
+  "dns-rebinding-protection",
+  "http-header-validation",
+];
+// http-custom-header-server-validation needs tools with x-mcp-header parameters;
+// this server has none, so the scenario has nothing to check.
+const BASELINE = path.join(__dirname, "mcp-conformance-baseline.yml");
+const TOKEN = "conformance-token-0123456789";
+
+function listen(server: Server): Promise<number> {
+  return new Promise((resolve) => server.listen(0, "127.0.0.1", () => {
+    const address = server.address();
+    resolve(typeof address === "object" && address ? address.port : 0);
+  }));
+}
+
+/** Async on purpose: the server under test runs in this process and must keep serving. */
+function runScenario(args: string[]): Promise<{ status: number | null; output: string }> {
+  return new Promise((resolve) => {
+    const child = spawn("npx", args, { stdio: ["ignore", "pipe", "pipe"] });
+    let output = "";
+    child.stdout.on("data", (chunk: Buffer) => { output += chunk.toString(); });
+    child.stderr.on("data", (chunk: Buffer) => { output += chunk.toString(); });
+    child.on("close", (status) => resolve({ status, output }));
+  });
+}
+
+function authProxy(targetPort: number): Server {
+  return createServer((req, res) => {
+    const headers: IncomingHttpHeaders = { ...req.headers, authorization: `Bearer ${TOKEN}` };
+    const upstream = request({ host: "127.0.0.1", port: targetPort, method: req.method, path: req.url, headers }, (reply) => {
+      res.writeHead(reply.statusCode ?? 502, reply.headers);
+      reply.pipe(res);
+    });
+    upstream.on("error", () => { res.writeHead(502); res.end(); });
+    req.pipe(upstream);
+  });
+}
+
+describe.runIf(process.env.MCP_CONFORMANCE)("MCP conformance (official runner)", () => {
+  it("passes the protocol scenarios that apply to this server", async () => {
+    const f = storeFixture();
+    f.data.settings.faviconProvider = "none";
+    const server = await startMcpHttpServer({
+      port: 0,
+      getToken: () => TOKEN,
+      ops: createAgentOperations(f.store, f.registry),
+      version: "conformance",
+    });
+    const proxy = authProxy(server.port);
+    const proxyPort = await listen(proxy);
+    const outputDir = mkdtempSync(path.join(tmpdir(), "mcp-conformance-"));
+    try {
+      const failures: string[] = [];
+      for (const scenario of SCENARIOS) {
+        const result = await runScenario(["-y", RUNNER, "server", "--url", `http://localhost:${proxyPort}/mcp`,
+          "--scenario", scenario, "--expected-failures", BASELINE, "--output-dir", path.join(outputDir, scenario)]);
+        process.stdout.write(`\n[${scenario}] exit ${result.status}\n${result.output}`);
+        if (result.status !== 0) failures.push(scenario);
+      }
+      expect(failures, `see ${outputDir}`).toEqual([]);
+    } finally {
+      await new Promise<void>((resolve) => proxy.close(() => resolve()));
+      await server.close();
+      f.store.dispose();
+    }
+  }, 900_000);
+});

@@ -50,58 +50,30 @@ Each currency has its own totals, with no automatic conversion.
 
 Use **Backup and restore** in the plugin settings to export or restore subscriptions, settings, and custom currencies as JSON. **Restoring a backup replaces your current data; it does not merge records.** Cached website icons are excluded from backups.
 
-## Command line
+## AI agents (MCP)
 
-Manage subscriptions from your terminal, scripts, or AI assistant. Obsidian must be running with its CLI enabled.
+Let Claude Code, Codex, pi, or another AI agent manage your subscriptions through the [Model Context Protocol](https://modelcontextprotocol.io). Agents can list subscriptions, check your spending, add, edit, pause, or delete subscriptions, and manage custom currencies. They cannot change plugin settings or restore backups.
 
-These commands use Obsidian's native CLI, so they follow its clunky syntax: `plugin-id:command` and `parameter=value`. On Windows, use `Obsidian.com` instead of `obsidian` due to a current limitation of Obsidian's official CLI.
+1. Open the plugin settings and turn on **Enable MCP server** under **AI agents (MCP)**.
+2. Under **Connect an agent**, copy the setup command for your agent and run it in a terminal.
+3. For Codex and pi, also copy the **Token** and set it as the `SUBSCRIPTIONS_MCP_TOKEN` environment variable before starting the agent.
 
-**Find subscriptions and check your spending:**
-
-```sh
-obsidian subscription-calculator:list
-obsidian subscription-calculator:list status=enabled currency=USD
-obsidian subscription-calculator:get name="Netflix"
-obsidian subscription-calculator:summary
-```
-
-`list` shows subscription names and IDs. Use `get id="..."` when names repeat. Totals include enabled subscriptions and keep currencies separate.
-
-**Add a subscription or update its details:**
+**Claude Code:**
 
 ```sh
-obsidian subscription-calculator:currencies
-obsidian subscription-calculator:new name="Netflix" price=12.34 currency=USD period=monthly
-obsidian subscription-calculator:new name="eSIM" price=5 currency=USD period=custom days=30
-obsidian subscription-calculator:set id="ID from list" price=15.99 period=monthly
+claude mcp add --transport http subscriptions http://127.0.0.1:27250/mcp --header "Authorization: Bearer <token>"
 ```
 
-Use a currency **code** from `currencies`. Billing periods can be weekly, monthly, quarterly, yearly, or custom. `set` changes only the fields you provide and requires the subscription's exact ID. Include a price when changing currency.
-
-Add `start-date=2026-11-01` for next-payment tracking or `url=netflix.com` for a website icon. Use `status=disabled` to pause a subscription.
-
-With `set`, use `clear-url` or `clear-start-date` to remove the corresponding value.
-
-**Preview changes and use structured output:**
+**Codex** and **pi:**
 
 ```sh
-obsidian subscription-calculator:set id="ID from list" price=17.99 dry-run
-obsidian subscription-calculator:summary format=json
-obsidian subscription-calculator:export > backup.json
+codex mcp add subscriptions --url http://127.0.0.1:27250/mcp --bearer-token-env-var SUBSCRIPTIONS_MCP_TOKEN
+pi mcp add subscriptions --url http://127.0.0.1:27250/mcp --bearer-token-env-var SUBSCRIPTIONS_MCP_TOKEN
 ```
 
-`dry-run` previews an addition or update without saving. All commands except `export` support `format=json`; errors appear in CLI output. Automated callers should validate the JSON response and check `apiVersion: 1` and `ok: true`, because Obsidian can return exit code zero on errors.
+Agents can preview any change with `dryRun` before saving it. **Deleting a subscription is permanent**; to stop counting it, ask the agent to pause it instead. Totals stay separate per currency, with no conversion.
 
-`export` produces a JSON backup for **Restore backup**. Redirecting output overwrites the destination file.
-
-With PowerShell 5.1, export as UTF-8:
-
-```powershell
-Obsidian.com subscription-calculator:export | Out-File backup.json -Encoding utf8
-```
-
-Add `vault="My Vault"` before the command to select a vault.
-
+**Privacy and security:** the server is off by default and available on desktop only. When enabled, it runs only while Obsidian is open, listens on your computer only (`127.0.0.1`), and answers only requests that carry your access token. It makes no outgoing connections. The token is kept in Obsidian's secret storage, and the on/off state and port are saved on this device only, so they are not synced or included in backups. Claude Code saves the token in its own configuration; use **Regenerate token** in the settings to revoke access for all connected agents.
 
 ## Alternatives
 

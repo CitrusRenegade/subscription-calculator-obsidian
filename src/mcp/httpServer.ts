@@ -83,12 +83,13 @@ export async function startMcpHttpServer(options: McpHttpServerOptions): Promise
   const handler = createMcpHandler(() => {
     const server = new McpServer(
       { name: "subscription-calculator", version: options.version },
-      { instructions: SERVER_INSTRUCTIONS }
+      // The tool list never changes at runtime, so no list-changed notifications are promised.
+      { instructions: SERVER_INSTRUCTIONS, capabilities: { tools: { listChanged: false } } }
     );
     registerSubscriptionTools(server, options.ops);
     return server;
   }, {
-    responseMode: "json",
+    // Default "auto" mode: tools emit no progress, so every result is a single JSON body.
     maxRequestBodySize: MAX_REQUEST_BODY_SIZE,
     onerror: (error) => console.debug("MCP request rejected:", error.message),
   });

@@ -1,0 +1,9 @@
+# Checks of the official MCP conformance runner that cannot apply to this
+# server: each needs a diagnostic tool of the reference test server
+# (test_missing_capability, test_streaming_elicitation, test_logging_tool).
+# Every other check of these scenarios must pass.
+server:
+  - server-stateless:sep-2575-server-rejects-undeclared-capability
+  - server-stateless:sep-2575-missing-capability-http-400
+  - server-stateless:sep-2575-http-server-no-independent-requests-on-stream
+  - server-stateless:sep-2575-server-no-log-without-loglevel

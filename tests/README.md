@@ -5,13 +5,14 @@
 | `npm test` | Test typecheck and Vitest suites |
 | `npm run check` | Tests, build, Obsidian/CSS lint and manifest |
 | `npm run test:regressions` | Baseline tests, then ten deliberately broken variants; source files stay unchanged |
+| `npm run test:mcp-conformance` | Opt-in: official MCP conformance scenarios against the real server (needs network for `npx`) |
 | `npm run smoke:native` | Opt-in checks in real Obsidian; separate from headless checks and CI |
 
 For shuffled tests, run the typecheck first, then `npx vitest run --sequence.shuffle --sequence.seed=42`.
 
 ## Test boundaries
 
-- Node tests cover money, dates, migrations, persistence, CLI and icon races.
+- Node tests cover money, dates, migrations, persistence, agent operations, the MCP server and client round trips, and icon races.
 - jsdom tests use actual UI components with the Obsidian adapter in `helpers/obsidianDom.ts`. Plugin API tests use `obsidianMock.ts`.
 - Shared fixtures live in `helpers/storeFixture.ts` and `helpers/subscriptionFactory.ts`; deferred operations and timers use `helpers/deferred.ts` and `helpers/timers.ts`. Settle owned operations before disposing stores or resetting timers.
 - Headless tests do not prove native focus, layout, settings popouts or plugin reload behavior.
@@ -55,7 +56,7 @@ Options:
 | `s1-icon-drafts` | Add/Edit icon controls and drafts survive mode switches; cancellation discards changes |
 | `s2-sibling-price-draft` | Saving one card preserves another editor's draft and focus; click-away commits once |
 | `s3-currency-save-focus` | Pending save locks fields/buttons and ignores typing; save persists once, closes, and reopens editable |
-| `s4-reload-persistence` | CLI resolves the exact vault; reload preserves data/settings without duplicate registration |
+| `s4-reload-persistence` | Obsidian's own CLI resolves the exact vault; reload preserves data/settings without duplicate registration |
 | `s5-date-refresh` | With a distinct visible main-area leaf and no local-date rollover, a reversible Date-only shim triggers countdown refresh without a save; timers keep running |
 | `s6-summary-geometry` | At actual sidebar widths of 600/320px, scrolling shows/hides the floating total; stable measurements verify text clears the status bar, reserved space matches panel height, and the view fits the window |
 | `s7-form-busy` | A gate-held Add save freezes fields and the action button and persists once on release; a failed Edit save keeps the dialog open, unfrozen, with its error notice, and a retry persists once; icon refresh keeps the draft editable while only Save/Refresh freeze, and a dirty Cancel-discard writes nothing |

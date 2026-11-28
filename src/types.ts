@@ -109,7 +109,7 @@ export interface SubscriptionViewItem extends SubscriptionItem {
   inDisableGracePeriod: boolean;
 }
 
-/** Strict `new` command shared by the CLI adapter and dry-run preview. */
+/** Strict create command shared by agent operations and dry-run preview. */
 export interface SubscriptionCreateCommand {
   name: string;
   priceText: string;

@@ -172,7 +172,7 @@ function resolveDefaultCurrency(data: PluginData, registry: CurrencyRegistry): C
 
 /** Strict command URL rule: an http(s) URL, or a bare host[:port]/path normalized to https. */
 export function normalizeCommandUrl(value: string, field: string): string {
-  // The GUI accepts host[:port] inputs by defaulting the scheme; the CLI matches
+  // The GUI accepts host[:port] inputs by defaulting the scheme; agent commands match
   // that instead of misreading "host:" as a URL scheme.
   const withDefaultScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(value.trim()) ? value : `https://${value.trim()}`;
   const openable = getOpenableServiceUrl(withDefaultScheme);
