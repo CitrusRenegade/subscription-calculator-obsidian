@@ -21,7 +21,7 @@ export default defineConfig([
     },
   },
   {
-    files: ["tests/versionBump.test.ts", "tests/reloadTarget.test.ts"],
+    files: ["tests/versionBump.test.ts", "tests/reloadTarget.test.ts", "tests/mcp*.test.ts"],
     languageOptions: {
       globals: { process: "readonly" },
     },

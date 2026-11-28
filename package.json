@@ -28,6 +28,7 @@
     }
   },
   "devDependencies": {
+    "@modelcontextprotocol/client": "2.4.0",
     "@types/node": "^24.19.2",
     "@typescript-eslint/parser": "^8.72.0",
     "esbuild": "^0.28.2",
@@ -40,5 +41,10 @@
     "stylelint-config-obsidianmd": "^0.1.0",
     "typescript": "~6.0.3",
     "vitest": "^5.0.5"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/node": "2.1.2",
+    "@modelcontextprotocol/server": "2.4.0",
+    "zod": "4.6.7"
   }
 }
