@@ -52,28 +52,28 @@ Use **Backup and restore** in the plugin settings to export or restore subscript
 
 ## AI agents (MCP)
 
-Let Claude Code, Codex, pi, or another AI agent manage your subscriptions through the [Model Context Protocol](https://modelcontextprotocol.io). Agents can list subscriptions, check your spending, add, edit, pause, or delete subscriptions, and manage custom currencies. They cannot change plugin settings or restore backups.
+Let Claude Code, Codex, or another AI agent manage your subscriptions through the [Model Context Protocol](https://modelcontextprotocol.io). Agents can list subscriptions, check your spending, add, edit, pause, or delete subscriptions, and manage custom currencies. They cannot change plugin settings or restore backups.
 
 1. Open the plugin settings and turn on **Enable MCP server** under **AI agents (MCP)**.
-2. Under **Connect an agent**, copy the setup command for your agent and run it in a terminal.
-3. For Codex and pi, also copy the **Token** and set it as the `SUBSCRIPTIONS_MCP_TOKEN` environment variable before starting the agent.
-
-**Claude Code:**
+2. Under **Connect an agent**, copy the setup for your agent: a command for **Claude Code** or **Codex**, or a config block for **Other agents**.
+3. Run the command in a terminal, or paste the block into your agent's MCP configuration.
 
 ```sh
-claude mcp add --transport http subscriptions http://127.0.0.1:27250/mcp --header "Authorization: Bearer <token>"
+claude mcp add --transport http subscriptions http://127.0.0.1:27250/mcp
+codex mcp add subscriptions --url http://127.0.0.1:27250/mcp
 ```
 
-**Codex** and **pi:**
+Other agents use this block in their MCP configuration. If your agent uses a different format, enter the server URL in its MCP settings instead.
 
-```sh
-codex mcp add subscriptions --url http://127.0.0.1:27250/mcp --bearer-token-env-var SUBSCRIPTIONS_MCP_TOKEN
-pi mcp add subscriptions --url http://127.0.0.1:27250/mcp --bearer-token-env-var SUBSCRIPTIONS_MCP_TOKEN
+```json
+{ "mcpServers": { "subscriptions": { "type": "http", "url": "http://127.0.0.1:27250/mcp" } } }
 ```
 
 Agents can preview any change with `dryRun` before saving it. **Deleting a subscription is permanent**; to stop counting it, ask the agent to pause it instead. Totals stay separate per currency, with no conversion.
 
-**Privacy and security:** the server is off by default and available on desktop only. When enabled, it runs only while Obsidian is open, listens on your computer only (`127.0.0.1`), and answers only requests that carry your access token. The server makes no outgoing connections; as in the app, adding a service URL can fetch its icon when icon downloads are enabled. The token is kept in Obsidian's secret storage, and the on/off state and port are saved on this device only, so they are not synced or included in backups. Claude Code saves the token in its own configuration; use **Regenerate token** in the settings to revoke access for all connected agents.
+**Access token:** turn on **Require access token** to make agents send a token. The copied setups then include it: Claude Code as a header, Codex and other agents as a config block (for Codex, in `~/.codex/config.toml`). Use **Regenerate token** to revoke access for all connected agents.
+
+**Privacy and security:** the server is off by default and available on desktop only. When enabled, it runs only while Obsidian is open and listens on your computer only (`127.0.0.1`); web pages in your browser are always refused. Without a token, any program on this computer can use it. A token also protects against other users of the same computer and against a port you forward by accident. The server makes no outgoing connections; as in the app, adding a service URL can fetch its icon when icon downloads are enabled. The token is kept in Obsidian's secret storage, and the server settings are saved on this device only, so they are not synced or included in backups. Copied setups store the token in your agent's configuration.
 
 ## Alternatives
 

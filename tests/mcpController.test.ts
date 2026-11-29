@@ -3,7 +3,7 @@ import { Platform } from "obsidian";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAgentOperations } from "../src/agent/operations";
 import {
-  connectionCommands,
+  connectionSetups,
   DEFAULT_MCP_PORT,
   loadMcpConfig,
   parsePort,
@@ -18,6 +18,7 @@ import { storeTest } from "./helpers/storeFixture";
 
 const { fixture } = storeTest();
 const controllers: McpServerController[] = [];
+const URL_ = "http://127.0.0.1:27250/mcp";
 
 afterEach(() => {
   for (const controller of controllers.splice(0)) controller.stopNow();
@@ -96,14 +97,38 @@ describe("MCP config", () => {
     expect(readToken(host, config)).toBeNull();
   });
 
-  it("builds connection commands that keep the token out of Codex and pi commands", () => {
-    const commands = connectionCommands("http://127.0.0.1:27250/mcp", "secret-token-value");
+  it("does not require a token by default", () => {
+    expect(loadMcpConfig(new App()).requireToken).toBe(false);
+  });
 
-    expect(commands.claudeCode).toBe(
-      "claude mcp add --transport http subscriptions http://127.0.0.1:27250/mcp --header \"Authorization: Bearer secret-token-value\"");
-    expect(commands.codex).not.toContain("secret-token-value");
-    expect(commands.pi).not.toContain("secret-token-value");
-    expect(commands.codex).toContain("--bearer-token-env-var SUBSCRIPTIONS_MCP_TOKEN");
+  it("builds official commands and the common block without a token", () => {
+    const setups = connectionSetups(URL_, null);
+
+    expect(setups.claudeCode).toEqual({ kind: "command", text: `claude mcp add --transport http subscriptions ${URL_}` });
+    expect(setups.codex).toEqual({ kind: "command", text: `codex mcp add subscriptions --url ${URL_}` });
+    expect(setups.other.kind).toBe("config");
+    expect(JSON.parse(setups.other.text)).toEqual({ mcpServers: { subscriptions: { type: "http", url: URL_ } } });
+  });
+
+  it("puts the token into the Claude Code header, a Codex TOML block and the common block", () => {
+    const setups = connectionSetups(URL_, "secret-token-value");
+
+    expect(setups.claudeCode).toEqual({
+      kind: "command",
+      text: `claude mcp add --transport http subscriptions ${URL_} --header "Authorization: Bearer secret-token-value"`,
+    });
+    expect(setups.codex).toEqual({
+      kind: "config",
+      target: "~/.codex/config.toml",
+      text: [
+        "[mcp_servers.subscriptions]",
+        `url = "${URL_}"`,
+        "http_headers = { \"Authorization\" = \"Bearer secret-token-value\" }",
+      ].join("\n"),
+    });
+    expect(JSON.parse(setups.other.text)).toEqual({
+      mcpServers: { subscriptions: { type: "http", url: URL_, headers: { Authorization: "Bearer secret-token-value" } } },
+    });
   });
 });
 
@@ -134,7 +159,7 @@ describe("MCP server controller", () => {
   it("starts with a generated token, restarts on a port change and stops when disabled", async () => {
     const host = new App();
     const port = await freePort();
-    saveMcpConfig(host, { ...loadMcpConfig(host), port });
+    saveMcpConfig(host, { ...loadMcpConfig(host), port, requireToken: true });
     const { controller } = controllerFor(host);
 
     await controller.setEnabled(true);
@@ -156,7 +181,7 @@ describe("MCP server controller", () => {
   it("rejects the old token after regeneration without restarting", async () => {
     const host = new App();
     const port = await freePort();
-    saveMcpConfig(host, { ...loadMcpConfig(host), port, enabled: true });
+    saveMcpConfig(host, { ...loadMcpConfig(host), port, enabled: true, requireToken: true });
     const start = vi.spyOn(httpServer, "startMcpHttpServer");
     const { controller } = controllerFor(host);
     await controller.applyConfig();
@@ -168,6 +193,57 @@ describe("MCP server controller", () => {
     expect(await status(`http://127.0.0.1:${port}/mcp`, old)).toBe(401);
     expect(await status(`http://127.0.0.1:${port}/mcp`, fresh)).toBe(200);
     expect(start).toHaveBeenCalledOnce();
+  });
+
+  it("accepts requests without a token by default and creates no token", async () => {
+    const host = new App();
+    const port = await freePort();
+    saveMcpConfig(host, { ...loadMcpConfig(host), port, enabled: true });
+    const { controller } = controllerFor(host);
+
+    await controller.applyConfig();
+
+    expect(await status(`http://127.0.0.1:${port}/mcp`, null)).toBe(200);
+    expect(host.secretStorage.listSecrets()).toEqual([]);
+  });
+
+  it("turns the token requirement on and off on a running server without restarting it", async () => {
+    const host = new App();
+    const port = await freePort();
+    saveMcpConfig(host, { ...loadMcpConfig(host), port, enabled: true });
+    const start = vi.spyOn(httpServer, "startMcpHttpServer");
+    const { controller } = controllerFor(host);
+    await controller.applyConfig();
+    const url = `http://127.0.0.1:${port}/mcp`;
+
+    controller.setRequireToken(true);
+    const token = controller.getToken();
+    expect(await status(url, null)).toBe(401);
+    expect(await status(url, token)).toBe(200);
+    expect(loadMcpConfig(host).requireToken).toBe(true);
+
+    controller.setRequireToken(false);
+    expect(await status(url, null)).toBe(200);
+    expect(start).toHaveBeenCalledOnce();
+  });
+
+  it("settles rapid enable/disable toggles on the last choice without leaking a listener", async () => {
+    const host = new App();
+    const port = await freePort();
+    saveMcpConfig(host, { ...loadMcpConfig(host), port });
+    const { controller } = controllerFor(host);
+    const url = `http://127.0.0.1:${port}/mcp`;
+
+    await Promise.all([true, false, true, false, true].map((enabled) => controller.setEnabled(enabled)));
+    expect(controller.getStatus()).toMatchObject({ state: "listening", port });
+    expect(await status(url, null)).toBe(200);
+
+    await Promise.all([false, true, false].map((enabled) => controller.setEnabled(enabled)));
+    expect(controller.getStatus()).toEqual({ state: "off" });
+    await expect(status(url, null)).rejects.toThrow();
+
+    await controller.setEnabled(true);
+    expect(await status(url, null)).toBe(200);
   });
 
   it("retries a busy port, then reports it once", async () => {

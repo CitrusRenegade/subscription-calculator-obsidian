@@ -1,5 +1,5 @@
-import { Notice, type Setting, type SettingDefinitionItem } from "obsidian";
-import { connectionCommands, MCP_TOKEN_ENV, parsePort } from "../mcp/config";
+import { Notice, type Setting, type SettingDefinitionItem, type SettingGroupItem } from "obsidian";
+import { connectionSetups, parsePort, type ConnectionSetup, type ConnectionSetups } from "../mcp/config";
 import type { McpServerController, McpServerStatus } from "../mcp/McpServerController";
 
 /** Settings group for the opt-in agent (MCP) server; shown on desktop only. */
@@ -38,11 +38,22 @@ export interface McpSettingsContext {
   trackStatusListener: (unsubscribe: () => void) => void;
 }
 
+function copiedNotice(agent: string, setup: ConnectionSetup): string {
+  return setup.kind === "command"
+    ? `${agent} command copied. Run it in a terminal.`
+    : `${agent} config copied. Add it to ${setup.target ?? "the agent's configuration"}.`;
+}
+
 export function mcpSettingsGroup<K extends string>(context: McpSettingsContext): SettingDefinitionItem<K> {
   const { controller } = context;
   const config = controller.getConfig();
   const copy = (text: string, notice: string) => void copyText(context.getDocument(), text, notice);
-  const commands = () => connectionCommands(controller.getUrl(), controller.getToken());
+  // Read at click time, so a token regenerated meanwhile is never copied stale.
+  const setups = () => connectionSetups(controller.getUrl(), config.requireToken ? controller.getToken() : null);
+  const copySetup = (agent: string, pick: (all: ConnectionSetups) => ConnectionSetup) => {
+    const setup = pick(setups());
+    copy(setup.text, copiedNotice(agent, setup));
+  };
 
   const renderStatus = (setting: Setting) => {
     const update = (): void => { setting.setDesc(describeMcpStatus(controller.getStatus())); };
@@ -50,13 +61,29 @@ export function mcpSettingsGroup<K extends string>(context: McpSettingsContext):
     context.trackStatusListener(controller.subscribe(update));
   };
 
+  const tokenItems: SettingGroupItem<K>[] = config.requireToken
+    ? [{
+      name: "Regenerate token",
+      desc: "Connected agents stop working until they are set up with the new token.",
+      render: (setting) => {
+        setting.addButton((button) => {
+          button.buttonEl.addClass("mod-warning");
+          button.setButtonText("Regenerate").onClick(() => {
+            controller.regenerateToken();
+            new Notice("Access token regenerated. Update connected agents.");
+          });
+        });
+      },
+    }]
+    : [];
+
   return {
     type: "group",
     heading: "AI agents (MCP)",
     items: [
       {
         name: "Enable MCP server",
-        desc: "Lets AI agents on this computer read and change subscriptions and custom currencies. Runs only while Obsidian is open and accepts local requests with the access token. Saved on this device only.",
+        desc: "Lets AI agents on this computer read and change subscriptions and custom currencies. Runs only while Obsidian is open and accepts requests from this computer only. Saved on this device only.",
         render: (setting) => {
           setting.addToggle((toggle) => toggle
             .setValue(config.enabled)
@@ -95,36 +122,48 @@ export function mcpSettingsGroup<K extends string>(context: McpSettingsContext):
         },
       },
       {
-        name: "Connect an agent",
-        desc: `Copies a setup command. Codex and pi read the token from the ${MCP_TOKEN_ENV} environment variable; copy the token separately.`,
+        name: "Require access token",
+        desc: "Off: any program on this computer can use the server; web pages are always refused. On: agents must send the access token, which also protects against other users of this computer and accidentally forwarded ports.",
         render: (setting) => {
-          setting.addButton((button) => button
-            .setButtonText("Claude Code")
-            .onClick(() => copy(commands().claudeCode, "Claude Code command copied")));
-          setting.addButton((button) => button
-            .setButtonText("Codex")
-            .onClick(() => copy(commands().codex, "Codex command copied")));
-          setting.addButton((button) => button
-            .setButtonText("Pi")
-            .onClick(() => copy(commands().pi, "Pi command copied")));
-          setting.addButton((button) => button
-            .setButtonText("Token")
-            .onClick(() => copy(controller.getToken(), "Access token copied")));
+          setting.addToggle((toggle) => toggle
+            .setValue(config.requireToken)
+            .onChange((required) => {
+              try {
+                controller.setRequireToken(required);
+              } catch (error) {
+                console.error("Failed to change the MCP token requirement:", error);
+                new Notice("Could not change the access token setting.");
+              }
+              context.refresh();
+            }));
         },
       },
       {
-        name: "Regenerate token",
-        desc: "Connected agents stop working until they are set up with the new token.",
+        name: "Connect an agent",
+        desc: config.requireToken
+          ? "Copies a setup command or config block that includes the access token. For other agents, the block uses the common mcpServers format; you can also copy the URL and token separately."
+          : "Copies a setup command or config block. For other agents, the block uses the common mcpServers format; you can also copy the URL.",
         render: (setting) => {
-          setting.addButton((button) => {
-            button.buttonEl.addClass("mod-warning");
-            button.setButtonText("Regenerate").onClick(() => {
-              controller.regenerateToken();
-              new Notice("Access token regenerated. Update connected agents.");
-            });
-          });
+          setting.addButton((button) => button
+            .setButtonText("Claude Code")
+            .onClick(() => copySetup("Claude Code", (all) => all.claudeCode)));
+          setting.addButton((button) => button
+            .setButtonText("Codex")
+            .onClick(() => copySetup("Codex", (all) => all.codex)));
+          setting.addButton((button) => button
+            .setButtonText("Other agents")
+            .onClick(() => copySetup("MCP", (all) => all.other)));
+          setting.addButton((button) => button
+            .setButtonText("URL")
+            .onClick(() => copy(controller.getUrl(), "Server URL copied")));
+          if (config.requireToken) {
+            setting.addButton((button) => button
+              .setButtonText("Token")
+              .onClick(() => copy(controller.getToken(), "Access token copied")));
+          }
         },
       },
+      ...tokenItems,
     ],
   };
 }

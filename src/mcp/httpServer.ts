@@ -7,7 +7,7 @@ import { registerSubscriptionTools, SERVER_INSTRUCTIONS } from "./tools";
 
 /**
  * Loaded lazily, and only on desktop, when the user enables the MCP server. Every
- * request passes Host, Origin, path and bearer-token checks on the raw Node
+ * request passes Host, Origin, path and (when required) bearer-token checks on the raw Node
  * request before the SDK sees it: inside Obsidian the SDK builds a Chromium
  * `Request`, which drops forbidden headers such as Host and Origin.
  */
@@ -32,6 +32,8 @@ export class McpStartError extends Error {
 
 export interface McpHttpServerOptions {
   port: number;
+  /** Read on every request, so turning the requirement on or off applies without a restart. */
+  requiresToken: () => boolean;
   /** Read on every request, so a regenerated token applies without a restart. */
   getToken: () => string | null;
   ops: AgentOperations;
@@ -74,6 +76,8 @@ export async function startMcpHttpServer(options: McpHttpServerOptions): Promise
 
   const digest = (value: string) => crypto.createHash("sha256").update(value, "utf8").digest();
   const authorized = (req: IncomingMessage): boolean => {
+    if (!options.requiresToken()) return true;
+    // A required but missing token refuses every request instead of opening the server.
     const expected = options.getToken();
     const presented = bearerToken(req.headers.authorization);
     if (!expected || !presented) return false;

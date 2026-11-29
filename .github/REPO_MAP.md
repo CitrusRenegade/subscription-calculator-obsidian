@@ -23,7 +23,7 @@ src/
 │   ├── faviconProviders.ts         Favicon provider URLs
 │   └── url.ts                      URL normalization helpers
 ├── mcp/
-│   ├── config.ts                   Device-local enabled/port, secret-storage token, connection commands
+│   ├── config.ts                   Device-local settings, optional secret-storage token, agent setups
 │   ├── McpServerController.ts      Server lifecycle, lazy desktop-only load, port retries, unload
 │   ├── httpServer.ts               Lazy: node:http, Host/Origin/token checks, SDK handler
 │   └── tools.ts                    Lazy: MCP tool definitions and schemas

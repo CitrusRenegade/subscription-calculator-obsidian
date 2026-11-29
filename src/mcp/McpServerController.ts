@@ -96,6 +96,17 @@ export class McpServerController {
     await this.applyConfig();
   }
 
+  /**
+   * Applies to the next request without restarting the server. Turning it on
+   * creates the token first, so the server never requires a token that is missing.
+   */
+  setRequireToken(required: boolean): void {
+    if (required) ensureToken(this.deps.host, this.config);
+    this.config = { ...this.config, requireToken: required };
+    saveMcpConfig(this.deps.host, this.config);
+    this.setStatus(this.status);
+  }
+
   /** Old tokens stop working on the next request; the server keeps running. */
   regenerateToken(): string {
     return regenerateToken(this.deps.host, this.config);
@@ -132,8 +143,8 @@ export class McpServerController {
     let module: HttpServerModule | null;
     try {
       module = await (this.deps.loadServerModule ?? loadHttpServer)();
-      // A missing token is created here so the server never runs without one.
-      if (module) ensureToken(this.deps.host, this.config);
+      // A required but missing token is created here, before the server listens.
+      if (module && this.config.requireToken) ensureToken(this.deps.host, this.config);
     } catch (error) {
       this.fail(port, "START_FAILED", error);
       return;
@@ -148,6 +159,7 @@ export class McpServerController {
       try {
         const server = await module.startMcpHttpServer({
           port,
+          requiresToken: () => this.config.requireToken,
           getToken: () => readToken(this.deps.host, this.config),
           ops: this.deps.createOps(),
           version: this.deps.version,

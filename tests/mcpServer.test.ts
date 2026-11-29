@@ -15,7 +15,7 @@ afterEach(async () => {
   await Promise.all(servers.splice(0).map((server) => server.close()));
 });
 
-async function start(options: { token?: string | null; port?: number } = {}) {
+async function start(options: { token?: string | null; port?: number; requireToken?: boolean } = {}) {
   const save = vi.fn(async () => undefined);
   const f = fixture(undefined, save);
   f.data.settings.faviconProvider = "none";
@@ -24,6 +24,7 @@ async function start(options: { token?: string | null; port?: number } = {}) {
   let token: string | null = options.token === undefined ? TOKEN : options.token;
   const server = await startMcpHttpServer({
     port: options.port ?? 0,
+    requiresToken: () => options.requireToken ?? true,
     getToken: () => token,
     ops: createAgentOperations(f.store, f.registry),
     version: "9.9.9",
@@ -33,10 +34,10 @@ async function start(options: { token?: string | null; port?: number } = {}) {
   return { ...f, save, notify, server, url, setToken: (next: string | null) => { token = next; } };
 }
 
-async function connect(url: string, token = TOKEN): Promise<Client> {
+async function connect(url: string, token: string | null = TOKEN): Promise<Client> {
   const client = new Client({ name: "test-client", version: "1.0.0" });
   clients.push(client);
-  await client.connect(new StreamableHTTPClientTransport(new URL(url), {
+  await client.connect(new StreamableHTTPClientTransport(new URL(url), token === null ? {} : {
     requestInit: { headers: { Authorization: `Bearer ${token}` } },
   }));
   return client;
@@ -102,6 +103,30 @@ describe("MCP HTTP boundary", () => {
 
     expect(origin.status).toBe(403);
     expect(host).toBe(403);
+  });
+
+  it("serves requests without a token when none is required, still refusing foreign origins", async () => {
+    const { url } = await start({ requireToken: false, token: null });
+
+    const plain = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize",
+        params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "x", version: "1" } } }),
+    });
+    const foreign = await fetch(url, { method: "POST", headers: { origin: "https://evil.example" }, body: "{}" });
+
+    expect(plain.status).toBe(200);
+    expect(foreign.status).toBe(403);
+  });
+
+  it("lets the official client work without a token when none is required", async () => {
+    const { url } = await start({ requireToken: false, token: null });
+    const client = await connect(url, null);
+
+    const result = await client.callTool({ name: "list_currencies", arguments: {} });
+
+    expect(result.isError).not.toBe(true);
   });
 
   it("serves only the /mcp path", async () => {

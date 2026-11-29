@@ -192,11 +192,12 @@ describe("SubscriptionSettingTab", () => {
 
 describe("AI agents (MCP) settings", () => {
   beforeEach(resetObsidianDom);
-  function fakeController() {
+  function fakeController(requireToken = false) {
     let status: { state: string; port?: number; url?: string; message?: string } = { state: "off" };
     const listeners = new Set<() => void>();
     return {
-      getConfig: vi.fn(() => ({ enabled: false, port: 27250, vaultKey: "abcd" })),
+      getConfig: vi.fn(() => ({ enabled: false, port: 27250, requireToken, vaultKey: "abcd" })),
+      setRequireToken: vi.fn(),
       getStatus: vi.fn(() => status),
       getUrl: vi.fn(() => "http://127.0.0.1:27250/mcp"),
       getToken: vi.fn(() => "token-value-0123456789"),
@@ -209,8 +210,8 @@ describe("AI agents (MCP) settings", () => {
     };
   }
 
-  function setupWithMcp() {
-    const controller = fakeController();
+  function setupWithMcp(requireToken = false) {
+    const controller = fakeController(requireToken);
     const plugin = Object.assign(createPlugin(), { mcp: controller });
     const result = setup(plugin);
     const renderSetting = (name: string) => {
@@ -283,23 +284,65 @@ describe("AI agents (MCP) settings", () => {
     await vi.waitFor(() => expect(controller.setPort).toHaveBeenCalledWith(28000));
   });
 
-  it("copies connection commands and the token without rendering the token", async () => {
-    const writeText = vi.fn(async () => undefined);
+  function stubClipboard() {
+    const writeText = vi.fn(async (_text: string) => undefined);
     Object.defineProperty(window.navigator, "clipboard", { value: { writeText }, configurable: true });
-    const { tab, renderSetting } = setupWithMcp();
+    return writeText;
+  }
+
+  it("copies official commands and the common block without a token, hiding token controls", async () => {
+    const writeText = stubClipboard();
+    const { tab, controller, renderSetting, find } = setupWithMcp(false);
     renderSetting("Connect an agent");
 
     findButton(tab.containerEl, "Claude Code").click();
+    findButton(tab.containerEl, "Codex").click();
+    findButton(tab.containerEl, "Other agents").click();
+    findButton(tab.containerEl, "URL").click();
+
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledTimes(4));
+    expect(writeText.mock.calls.map(([text]) => text)).toEqual([
+      "claude mcp add --transport http subscriptions http://127.0.0.1:27250/mcp",
+      "codex mcp add subscriptions --url http://127.0.0.1:27250/mcp",
+      expect.stringContaining("\"mcpServers\""),
+      "http://127.0.0.1:27250/mcp",
+    ]);
+    expect(Notice.messages).toContain("Codex command copied. Run it in a terminal.");
+    expect(controller.getToken).not.toHaveBeenCalled();
+    expect(() => findButton(tab.containerEl, "Token")).toThrow();
+    expect(() => find("Regenerate token")).toThrow();
+  });
+
+  it("copies token-bearing setups, a Codex config block and the token without rendering it", async () => {
+    const writeText = stubClipboard();
+    const { tab, renderSetting } = setupWithMcp(true);
+    renderSetting("Connect an agent");
+
+    findButton(tab.containerEl, "Claude Code").click();
+    findButton(tab.containerEl, "Codex").click();
     findButton(tab.containerEl, "Token").click();
 
-    await vi.waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
-    expect(writeText).toHaveBeenNthCalledWith(1, expect.stringContaining("Bearer token-value-0123456789"));
-    expect(writeText).toHaveBeenNthCalledWith(2, "token-value-0123456789");
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledTimes(3));
+    expect(writeText).toHaveBeenNthCalledWith(1, expect.stringContaining("--header \"Authorization: Bearer token-value-0123456789\""));
+    expect(writeText).toHaveBeenNthCalledWith(2, expect.stringContaining("[mcp_servers.subscriptions]"));
+    expect(writeText).toHaveBeenNthCalledWith(3, "token-value-0123456789");
+    expect(Notice.messages).toContain("Codex config copied. Add it to ~/.codex/config.toml.");
     expect(tab.containerEl.textContent).not.toContain("token-value-0123456789");
   });
 
+  it("switches the token requirement and re-renders", () => {
+    const { tab, controller, renderSetting } = setupWithMcp(false);
+
+    const toggle = renderSetting("Require access token").toggles[0].toggleEl;
+    toggle.checked = true;
+    toggle.dispatchEvent(new Event("change"));
+
+    expect(controller.setRequireToken).toHaveBeenCalledWith(true);
+    expect((tab as unknown as { updateCalls: number }).updateCalls).toBe(1);
+  });
+
   it("regenerates the token on request", () => {
-    const { tab, controller, renderSetting } = setupWithMcp();
+    const { tab, controller, renderSetting } = setupWithMcp(true);
     renderSetting("Regenerate token");
 
     findButton(tab.containerEl, "Regenerate").click();

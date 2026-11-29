@@ -74,6 +74,7 @@ describe.runIf(import.meta.env.MODE === "mcp-conformance")("MCP conformance (off
     f.data.settings.faviconProvider = "none";
     const server = await startMcpHttpServer({
       port: 0,
+      requiresToken: () => true,
       getToken: () => TOKEN,
       ops: createAgentOperations(f.store, f.registry),
       version: "conformance",

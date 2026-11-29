@@ -1,14 +1,13 @@
 /**
- * Device-local MCP settings. Enabled state and port live in the vault's local
- * storage on this device, so they never sync to other devices and never enter
- * backups; the bearer token lives in Obsidian's secret storage.
+ * Device-local MCP settings. Enabled state, port and whether a token is required
+ * live in the vault's local storage on this device, so they never sync to other
+ * devices and never enter backups; the bearer token lives in Obsidian's secret storage.
  */
 
 export const DEFAULT_MCP_PORT = 27250;
 export const MIN_MCP_PORT = 1024;
 export const MAX_MCP_PORT = 65535;
 export const MCP_SERVER_NAME = "subscriptions";
-export const MCP_TOKEN_ENV = "SUBSCRIPTIONS_MCP_TOKEN";
 
 const STORAGE_KEY = "subscription-calculator-mcp";
 const SECRET_PREFIX = "subscription-calculator-mcp-";
@@ -16,6 +15,8 @@ const SECRET_PREFIX = "subscription-calculator-mcp-";
 export interface McpConfig {
   enabled: boolean;
   port: number;
+  /** Off by default: localhost plus Host/Origin checks already refuse web pages. */
+  requireToken: boolean;
   /** Random per-vault key naming this vault's token in app-wide secret storage. */
   vaultKey: string;
 }
@@ -67,6 +68,7 @@ export function loadMcpConfig(host: McpConfigHost): McpConfig {
   const config: McpConfig = {
     enabled: record.enabled === true,
     port: parsePort(record.port) ?? DEFAULT_MCP_PORT,
+    requireToken: record.requireToken === true,
     vaultKey: isVaultKey(record.vaultKey) ? record.vaultKey : hex(randomBytes(8)),
   };
   if (config.vaultKey !== record.vaultKey) saveMcpConfig(host, config);
@@ -74,7 +76,12 @@ export function loadMcpConfig(host: McpConfigHost): McpConfig {
 }
 
 export function saveMcpConfig(host: McpConfigHost, config: McpConfig): void {
-  host.saveLocalStorage(STORAGE_KEY, { enabled: config.enabled, port: config.port, vaultKey: config.vaultKey });
+  host.saveLocalStorage(STORAGE_KEY, {
+    enabled: config.enabled,
+    port: config.port,
+    requireToken: config.requireToken,
+    vaultKey: config.vaultKey,
+  });
 }
 
 export function tokenSecretId(config: McpConfig): string {
@@ -105,21 +112,60 @@ export function mcpUrl(port: number): string {
   return `http://127.0.0.1:${port}/mcp`;
 }
 
-export interface ConnectionCommands {
-  claudeCode: string;
-  codex: string;
-  pi: string;
+/** What a "Connect an agent" button copies. */
+export interface ConnectionSetup {
+  /** A terminal command, or a block to paste into a config file. */
+  kind: "command" | "config";
+  text: string;
+  /** Where a config block goes. */
+  target?: string;
+}
+
+export interface ConnectionSetups {
+  claudeCode: ConnectionSetup;
+  codex: ConnectionSetup;
+  /** The common `mcpServers` JSON shape understood by most other agents. */
+  other: ConnectionSetup;
 }
 
 /**
- * Commands that register this server with each agent. Claude Code stores the
- * header value in its config; Codex and pi read the token from an environment
- * variable at start-up.
+ * Only Claude Code and Codex are curated: their official commands. Codex can only
+ * take a token through an environment variable on its command line, so with a
+ * token it gets a config block instead. Every other agent gets the common
+ * `mcpServers` block. `token` is null when the server does not require one.
  */
-export function connectionCommands(url: string, token: string): ConnectionCommands {
+export function connectionSetups(url: string, token: string | null): ConnectionSetups {
+  const authorization = token === null ? null : `Bearer ${token}`;
+  const claudeCode = `claude mcp add --transport http ${MCP_SERVER_NAME} ${url}`;
   return {
-    claudeCode: `claude mcp add --transport http ${MCP_SERVER_NAME} ${url} --header "Authorization: Bearer ${token}"`,
-    codex: `codex mcp add ${MCP_SERVER_NAME} --url ${url} --bearer-token-env-var ${MCP_TOKEN_ENV}`,
-    pi: `pi mcp add ${MCP_SERVER_NAME} --url ${url} --bearer-token-env-var ${MCP_TOKEN_ENV}`,
+    claudeCode: {
+      kind: "command",
+      text: authorization === null ? claudeCode : `${claudeCode} --header "Authorization: ${authorization}"`,
+    },
+    codex: authorization === null
+      ? { kind: "command", text: `codex mcp add ${MCP_SERVER_NAME} --url ${url}` }
+      : {
+        kind: "config",
+        target: "~/.codex/config.toml",
+        // JSON string literals are valid TOML basic strings.
+        text: [
+          `[mcp_servers.${MCP_SERVER_NAME}]`,
+          `url = ${JSON.stringify(url)}`,
+          `http_headers = { "Authorization" = ${JSON.stringify(authorization)} }`,
+        ].join("\n"),
+      },
+    other: {
+      kind: "config",
+      target: "the agent's MCP configuration (mcpServers)",
+      text: JSON.stringify({
+        mcpServers: {
+          [MCP_SERVER_NAME]: {
+            type: "http",
+            url,
+            ...(authorization === null ? {} : { headers: { Authorization: authorization } }),
+          },
+        },
+      }, null, 2),
+    },
   };
 }
