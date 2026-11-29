@@ -175,10 +175,15 @@ describe("MCP HTTP boundary", () => {
 });
 
 describe("MCP tools over the official client", () => {
-  it("advertises the tool set with annotations and strict input schemas", async () => {
+  it("advertises the server identity and tool set with annotations and strict input schemas", async () => {
     const { url } = await start();
     const client = await connect(url);
 
+    expect(client.getServerVersion()).toMatchObject({
+      name: "subscriptions-calculator",
+      title: "Subscriptions Calculator",
+      version: "9.9.9",
+    });
     const { tools } = await client.listTools();
     const byName = new Map(tools.map((tool) => [tool.name, tool]));
 

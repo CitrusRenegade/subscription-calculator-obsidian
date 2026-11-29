@@ -3,6 +3,7 @@ import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
 import { localhostHostValidation, toNodeHandler } from "@modelcontextprotocol/node";
 import { Platform } from "obsidian";
 import type { AgentOperations } from "../agent/operations";
+import { MCP_SERVER_NAME, MCP_SERVER_TITLE } from "./config";
 import { registerSubscriptionTools, SERVER_INSTRUCTIONS } from "./tools";
 
 /**
@@ -86,7 +87,7 @@ export async function startMcpHttpServer(options: McpHttpServerOptions): Promise
 
   const handler = createMcpHandler(() => {
     const server = new McpServer(
-      { name: "subscription-calculator", version: options.version },
+      { name: MCP_SERVER_NAME, title: MCP_SERVER_TITLE, version: options.version },
       // The tool list never changes at runtime, so no list-changed notifications are promised.
       { instructions: SERVER_INSTRUCTIONS, capabilities: { tools: { listChanged: false } } }
     );

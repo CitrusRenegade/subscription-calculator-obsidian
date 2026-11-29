@@ -104,10 +104,10 @@ describe("MCP config", () => {
   it("builds official commands and the common block without a token", () => {
     const setups = connectionSetups(URL_, null);
 
-    expect(setups.claudeCode).toEqual({ kind: "command", text: `claude mcp add --transport http subscriptions ${URL_}` });
-    expect(setups.codex).toEqual({ kind: "command", text: `codex mcp add subscriptions --url ${URL_}` });
+    expect(setups.claudeCode).toEqual({ kind: "command", text: `claude mcp add --transport http subscriptions-calculator ${URL_}` });
+    expect(setups.codex).toEqual({ kind: "command", text: `codex mcp add subscriptions-calculator --url ${URL_}` });
     expect(setups.other.kind).toBe("config");
-    expect(JSON.parse(setups.other.text)).toEqual({ mcpServers: { subscriptions: { type: "http", url: URL_ } } });
+    expect(JSON.parse(setups.other.text)).toEqual({ mcpServers: { "subscriptions-calculator": { type: "http", url: URL_ } } });
   });
 
   it("puts the token into the Claude Code header, a Codex TOML block and the common block", () => {
@@ -115,19 +115,21 @@ describe("MCP config", () => {
 
     expect(setups.claudeCode).toEqual({
       kind: "command",
-      text: `claude mcp add --transport http subscriptions ${URL_} --header "Authorization: Bearer secret-token-value"`,
+      text: `claude mcp add --transport http subscriptions-calculator ${URL_} --header "Authorization: Bearer secret-token-value"`,
     });
     expect(setups.codex).toEqual({
       kind: "config",
       target: "~/.codex/config.toml",
       text: [
-        "[mcp_servers.subscriptions]",
+        "[mcp_servers.subscriptions-calculator]",
         `url = "${URL_}"`,
         "http_headers = { \"Authorization\" = \"Bearer secret-token-value\" }",
       ].join("\n"),
     });
     expect(JSON.parse(setups.other.text)).toEqual({
-      mcpServers: { subscriptions: { type: "http", url: URL_, headers: { Authorization: "Bearer secret-token-value" } } },
+      mcpServers: {
+        "subscriptions-calculator": { type: "http", url: URL_, headers: { Authorization: "Bearer secret-token-value" } },
+      },
     });
   });
 });

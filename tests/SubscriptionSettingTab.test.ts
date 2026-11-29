@@ -303,8 +303,8 @@ describe("AI agents (MCP) settings", () => {
 
     await vi.waitFor(() => expect(writeText).toHaveBeenCalledTimes(4));
     expect(writeText.mock.calls.map(([text]) => text)).toEqual([
-      "claude mcp add --transport http subscriptions http://127.0.0.1:27250/mcp",
-      "codex mcp add subscriptions --url http://127.0.0.1:27250/mcp",
+      "claude mcp add --transport http subscriptions-calculator http://127.0.0.1:27250/mcp",
+      "codex mcp add subscriptions-calculator --url http://127.0.0.1:27250/mcp",
       expect.stringContaining("\"mcpServers\""),
       "http://127.0.0.1:27250/mcp",
     ]);
@@ -325,7 +325,7 @@ describe("AI agents (MCP) settings", () => {
 
     await vi.waitFor(() => expect(writeText).toHaveBeenCalledTimes(3));
     expect(writeText).toHaveBeenNthCalledWith(1, expect.stringContaining("--header \"Authorization: Bearer token-value-0123456789\""));
-    expect(writeText).toHaveBeenNthCalledWith(2, expect.stringContaining("[mcp_servers.subscriptions]"));
+    expect(writeText).toHaveBeenNthCalledWith(2, expect.stringContaining("[mcp_servers.subscriptions-calculator]"));
     expect(writeText).toHaveBeenNthCalledWith(3, "token-value-0123456789");
     expect(Notice.messages).toContain("Codex config copied. Add it to ~/.codex/config.toml.");
     expect(tab.containerEl.textContent).not.toContain("token-value-0123456789");

@@ -7,7 +7,8 @@
 export const DEFAULT_MCP_PORT = 27250;
 export const MIN_MCP_PORT = 1024;
 export const MAX_MCP_PORT = 65535;
-export const MCP_SERVER_NAME = "subscriptions";
+export const MCP_SERVER_NAME = "subscriptions-calculator";
+export const MCP_SERVER_TITLE = "Subscriptions Calculator";
 
 const STORAGE_KEY = "subscription-calculator-mcp";
 const SECRET_PREFIX = "subscription-calculator-mcp-";

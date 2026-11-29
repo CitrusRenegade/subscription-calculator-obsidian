@@ -59,8 +59,8 @@ Let Claude Code, Codex, or another AI agent manage your subscriptions through th
 3. Run the command in a terminal, or paste the block into your agent's MCP configuration.
 
 ```sh
-claude mcp add --transport http subscriptions http://127.0.0.1:27250/mcp
-codex mcp add subscriptions --url http://127.0.0.1:27250/mcp
+claude mcp add --transport http subscriptions-calculator http://127.0.0.1:27250/mcp
+codex mcp add subscriptions-calculator --url http://127.0.0.1:27250/mcp
 ```
 
 Other agents use this block in their MCP configuration. If your agent uses a different format, enter the server URL in its MCP settings instead.
@@ -68,7 +68,7 @@ Other agents use this block in their MCP configuration. If your agent uses a dif
 ```json
 {
     "mcpServers": {
-        "subscriptions": {
+        "subscriptions-calculator": {
             "type": "http",
             "url": "http://127.0.0.1:27250/mcp"
         }
