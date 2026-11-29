@@ -192,12 +192,13 @@ describe("SubscriptionSettingTab", () => {
 
 describe("AI agents (MCP) settings", () => {
   beforeEach(resetObsidianDom);
-  function fakeController(requireToken = false) {
+  function fakeController(requireToken = false, tokenExists = requireToken) {
     let status: { state: string; port?: number; url?: string; message?: string } = { state: "off" };
     const listeners = new Set<() => void>();
     return {
       getConfig: vi.fn(() => ({ enabled: false, port: 27250, requireToken, vaultKey: "abcd" })),
-      setRequireToken: vi.fn(),
+      setRequireToken: vi.fn((required: boolean) => { requireToken = required; }),
+      hasToken: vi.fn(() => tokenExists || requireToken),
       getStatus: vi.fn(() => status),
       getUrl: vi.fn(() => "http://127.0.0.1:27250/mcp"),
       getToken: vi.fn(() => "token-value-0123456789"),
@@ -210,8 +211,8 @@ describe("AI agents (MCP) settings", () => {
     };
   }
 
-  function setupWithMcp(requireToken = false) {
-    const controller = fakeController(requireToken);
+  function setupWithMcp(requireToken = false, tokenExists = requireToken) {
+    const controller = fakeController(requireToken, tokenExists);
     const plugin = Object.assign(createPlugin(), { mcp: controller });
     const result = setup(plugin);
     const renderSetting = (name: string) => {
@@ -328,6 +329,27 @@ describe("AI agents (MCP) settings", () => {
     expect(writeText).toHaveBeenNthCalledWith(3, "token-value-0123456789");
     expect(Notice.messages).toContain("Codex config copied. Add it to ~/.codex/config.toml.");
     expect(tab.containerEl.textContent).not.toContain("token-value-0123456789");
+  });
+
+  it("copies setups for the live requirement, not the one at render time", async () => {
+    const writeText = stubClipboard();
+    const { tab, controller, renderSetting } = setupWithMcp(false);
+    renderSetting("Connect an agent");
+
+    controller.setRequireToken(true);
+    findButton(tab.containerEl, "Claude Code").click();
+
+    await vi.waitFor(() => expect(writeText).toHaveBeenCalledOnce());
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining("Bearer token-value-0123456789"));
+  });
+
+  it("offers Regenerate while the requirement is off if a token was handed out earlier", () => {
+    const { tab, controller, renderSetting } = setupWithMcp(false, true);
+
+    renderSetting("Regenerate token");
+    findButton(tab.containerEl, "Regenerate").click();
+
+    expect(controller.regenerateToken).toHaveBeenCalledOnce();
   });
 
   it("switches the token requirement and re-renders", () => {

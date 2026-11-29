@@ -57,8 +57,19 @@ function runScenario(args: string[]): Promise<{ status: number | null; output: s
 }
 
 function authProxy(targetPort: number): Server {
-  return createServer((req, res) => {
-    const headers: IncomingHttpHeaders = { ...req.headers, authorization: `Bearer ${TOKEN}` };
+  const proxy = createServer((req, res) => {
+    // Transparent: the runner addresses the proxy, so its port is swapped for the
+    // server's in Host and Origin; any other (hostile) value passes through untouched.
+    const address = proxy.address();
+    const proxyPort = typeof address === "object" && address ? address.port : 0;
+    const retarget = (value: string | undefined) =>
+      value?.replace(new RegExp(`:${proxyPort}$`), `:${targetPort}`);
+    const headers: IncomingHttpHeaders = {
+      ...req.headers,
+      host: retarget(req.headers.host),
+      ...(req.headers.origin === undefined ? {} : { origin: retarget(req.headers.origin) }),
+      authorization: `Bearer ${TOKEN}`,
+    };
     const upstream = request({ host: "127.0.0.1", port: targetPort, method: req.method, path: req.url, headers }, (reply) => {
       res.writeHead(reply.statusCode ?? 502, reply.headers);
       reply.pipe(res);
@@ -66,6 +77,7 @@ function authProxy(targetPort: number): Server {
     upstream.on("error", () => { res.writeHead(502); res.end(); });
     req.pipe(upstream);
   });
+  return proxy;
 }
 
 describe.runIf(import.meta.env.MODE === "mcp-conformance")("MCP conformance (official runner)", () => {

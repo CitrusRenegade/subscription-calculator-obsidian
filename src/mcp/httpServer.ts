@@ -1,6 +1,6 @@
 /// <reference types="node" />
 import { createMcpHandler, McpServer } from "@modelcontextprotocol/server";
-import { localhostHostValidation, localhostOriginValidation, toNodeHandler } from "@modelcontextprotocol/node";
+import { localhostHostValidation, toNodeHandler } from "@modelcontextprotocol/node";
 import { Platform } from "obsidian";
 import type { AgentOperations } from "../agent/operations";
 import { registerSubscriptionTools, SERVER_INSTRUCTIONS } from "./tools";
@@ -102,7 +102,18 @@ export async function startMcpHttpServer(options: McpHttpServerOptions): Promise
     onerror: (error) => console.error("MCP request failed:", error),
   });
   const validateHost = localhostHostValidation();
-  const validateOrigin = localhostOriginValidation();
+  // Stricter than the SDK's hostname-only check: a browser page on another local
+  // port (a dev server, another tool's web UI) is refused too. Agents send no Origin.
+  const validateOrigin = (req: IncomingMessage, res: ServerResponse): boolean => {
+    const origin = req.headers.origin;
+    if (origin === undefined) return true;
+    const address = server.address();
+    const port = typeof address === "object" && address ? address.port : options.port;
+    const allowed = [`http://127.0.0.1:${port}`, `http://localhost:${port}`, `http://[::1]:${port}`];
+    if (allowed.includes(origin)) return true;
+    sendJson(res, 403, { error: "Requests from web pages are not allowed." });
+    return false;
+  };
 
   const server: HttpServer = http.createServer((req, res) => {
     // DNS rebinding and cross-site browser requests are refused before anything else.

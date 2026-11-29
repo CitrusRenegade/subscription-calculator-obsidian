@@ -48,8 +48,11 @@ export function mcpSettingsGroup<K extends string>(context: McpSettingsContext):
   const { controller } = context;
   const config = controller.getConfig();
   const copy = (text: string, notice: string) => void copyText(context.getDocument(), text, notice);
-  // Read at click time, so a token regenerated meanwhile is never copied stale.
-  const setups = () => connectionSetups(controller.getUrl(), config.requireToken ? controller.getToken() : null);
+  // Read at click time, so a requirement or token changed elsewhere is never copied stale.
+  const setups = () => connectionSetups(
+    controller.getUrl(),
+    controller.getConfig().requireToken ? controller.getToken() : null
+  );
   const copySetup = (agent: string, pick: (all: ConnectionSetups) => ConnectionSetup) => {
     const setup = pick(setups());
     copy(setup.text, copiedNotice(agent, setup));
@@ -61,10 +64,14 @@ export function mcpSettingsGroup<K extends string>(context: McpSettingsContext):
     context.trackStatusListener(controller.subscribe(update));
   };
 
-  const tokenItems: SettingGroupItem<K>[] = config.requireToken
+  // Also offered while the requirement is off: a token handed out earlier must be
+  // revocable before the requirement is turned on again.
+  const tokenItems: SettingGroupItem<K>[] = config.requireToken || controller.hasToken()
     ? [{
       name: "Regenerate token",
-      desc: "Connected agents stop working until they are set up with the new token.",
+      desc: config.requireToken
+        ? "Connected agents stop working until they are set up with the new token."
+        : "Replaces the earlier token, so agents that received it cannot use it when the requirement is turned on again.",
       render: (setting) => {
         setting.addButton((button) => {
           button.buttonEl.addClass("mod-warning");
@@ -152,7 +159,7 @@ export function mcpSettingsGroup<K extends string>(context: McpSettingsContext):
             .onClick(() => copySetup("Codex", (all) => all.codex)));
           setting.addButton((button) => button
             .setButtonText("Other agents")
-            .onClick(() => copySetup("MCP", (all) => all.other)));
+            .onClick(() => copySetup("Other agents", (all) => all.other)));
           setting.addButton((button) => button
             .setButtonText("URL")
             .onClick(() => copy(controller.getUrl(), "Server URL copied")));

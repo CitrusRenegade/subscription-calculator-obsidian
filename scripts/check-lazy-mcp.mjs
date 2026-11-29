@@ -10,7 +10,8 @@ const source = readFileSync(bundlePath, "utf8");
 
 // Any native import() survives into Obsidian's renderer, which cannot resolve Node
 // built-ins (with or without the node: prefix) that way; lazy loads must be require().
-if (/\bimport\s*\(/.test(source)) {
+// A preceding `.`, identifier character or `$` means a member call such as `x.import(`.
+if (/(?<![.\w$])import\s*\(/.test(source)) {
   console.error("main.js uses native import(). Obsidian's renderer requires CommonJS loading for lazy modules.");
   process.exit(1);
 }

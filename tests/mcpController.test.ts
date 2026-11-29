@@ -227,6 +227,17 @@ describe("MCP server controller", () => {
     expect(start).toHaveBeenCalledOnce();
   });
 
+  it("ignores token requirement changes after stopNow", () => {
+    const host = new App();
+    const { controller } = controllerFor(host);
+    controller.stopNow();
+
+    controller.setRequireToken(true);
+
+    expect(loadMcpConfig(host).requireToken).toBe(false);
+    expect(controller.hasToken()).toBe(false);
+  });
+
   it("settles rapid enable/disable toggles on the last choice without leaking a listener", async () => {
     const host = new App();
     const port = await freePort();

@@ -129,6 +129,21 @@ describe("MCP HTTP boundary", () => {
     expect(result.isError).not.toBe(true);
   });
 
+  it("refuses pages on other local ports but accepts its own origin", async () => {
+    const { url, server } = await start({ requireToken: false, token: null });
+    const post = (origin: string) => fetch(url, {
+      method: "POST",
+      headers: { origin, "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize",
+        params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "x", version: "1" } } }),
+    });
+
+    expect((await post("http://localhost:3000")).status).toBe(403);
+    expect((await post("http://127.0.0.1:1")).status).toBe(403);
+    expect((await post("null")).status).toBe(403);
+    expect((await post(`http://127.0.0.1:${server.port}`)).status).toBe(200);
+  });
+
   it("serves only the /mcp path", async () => {
     const { url } = await start();
 

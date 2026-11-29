@@ -101,10 +101,15 @@ export class McpServerController {
    * creates the token first, so the server never requires a token that is missing.
    */
   setRequireToken(required: boolean): void {
+    if (this.disposed) return;
     if (required) ensureToken(this.deps.host, this.config);
     this.config = { ...this.config, requireToken: required };
     saveMcpConfig(this.deps.host, this.config);
-    this.setStatus(this.status);
+  }
+
+  /** Whether a token exists, used or not; agents may still hold an earlier one. */
+  hasToken(): boolean {
+    return readToken(this.deps.host, this.config) !== null;
   }
 
   /** Old tokens stop working on the next request; the server keeps running. */
