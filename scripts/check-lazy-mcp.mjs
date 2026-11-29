@@ -8,8 +8,10 @@ import vm from "node:vm";
 const bundlePath = process.argv[2] ?? new URL("../main.js", import.meta.url);
 const source = readFileSync(bundlePath, "utf8");
 
-if (/\bimport\s*\(\s*["']node:/.test(source)) {
-  console.error("main.js uses native import() for a Node built-in. Obsidian's renderer requires CommonJS loading.");
+// Any native import() survives into Obsidian's renderer, which cannot resolve Node
+// built-ins (with or without the node: prefix) that way; lazy loads must be require().
+if (/\bimport\s*\(/.test(source)) {
+  console.error("main.js uses native import(). Obsidian's renderer requires CommonJS loading for lazy modules.");
   process.exit(1);
 }
 
