@@ -66,7 +66,14 @@ codex mcp add subscriptions --url http://127.0.0.1:27250/mcp
 Other agents use this block in their MCP configuration. If your agent uses a different format, enter the server URL in its MCP settings instead.
 
 ```json
-{ "mcpServers": { "subscriptions": { "type": "http", "url": "http://127.0.0.1:27250/mcp" } } }
+{
+    "mcpServers": {
+        "subscriptions": {
+            "type": "http",
+            "url": "http://127.0.0.1:27250/mcp"
+        }
+    }
+}
 ```
 
 Agents can preview any change with `dryRun` before saving it. **Deleting a subscription is permanent**; to stop counting it, ask the agent to pause it instead. Totals stay separate per currency, with no conversion.
