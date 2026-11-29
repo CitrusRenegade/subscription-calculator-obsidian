@@ -8,6 +8,11 @@ import vm from "node:vm";
 const bundlePath = process.argv[2] ?? new URL("../main.js", import.meta.url);
 const source = readFileSync(bundlePath, "utf8");
 
+if (/\bimport\s*\(\s*["']node:/.test(source)) {
+  console.error("main.js uses native import() for a Node built-in. Obsidian's renderer requires CommonJS loading.");
+  process.exit(1);
+}
+
 const nodeBuiltins = new Set(builtinModules.flatMap((name) => [name, `node:${name}`]));
 const required = [];
 

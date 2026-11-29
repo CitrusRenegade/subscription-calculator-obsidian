@@ -135,15 +135,15 @@ describe("GUI edits of a record deleted meanwhile", () => {
   });
 });
 
-describe("setSubscription previousItem", () => {
+describe("setSubscription previous snapshot", () => {
   it("returns a detached record from before the edit, also for previews", async () => {
     const { store } = quietFixture();
 
     const preview = await store.setSubscription("ab1", { name: "Preview" }, { dryRun: true });
     const result = await store.setSubscription("ab1", { name: "New name" });
 
-    expect(preview.previousItem?.name).toBe("Old name");
-    expect(result.previousItem?.name).toBe("Old name");
+    expect(preview.previous?.item.name).toBe("Old name");
+    expect(result.previous?.item.name).toBe("Old name");
     expect(result.item.name).toBe("New name");
   });
 });

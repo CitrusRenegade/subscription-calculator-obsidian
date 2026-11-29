@@ -171,6 +171,8 @@ const context = await esbuild.context({
   external: ["obsidian", "electron", ...builtins],
   format: "cjs",
   target: "es2018",
+  // Obsidian's renderer resolves Node built-ins through require, not native import().
+  supported: { "dynamic-import": false },
   logLevel: "info",
   sourcemap: prod ? false : "inline",
   treeShaking: true,

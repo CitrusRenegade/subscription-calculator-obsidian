@@ -201,6 +201,19 @@ describe("agent reads", () => {
   });
 });
 
+it("keeps the original price scale when a queued currency edit follows a subscription update", async () => {
+  const { ops } = setup();
+  const { currency } = await ops.createCustomCurrency({ label: "CREDITS", scale: 2 });
+  const { subscription } = await ops.createSubscription({ name: "Service", price: "12.34", currency: currency.code! });
+
+  const [update] = await Promise.all([
+    ops.updateSubscription({ id: subscription.id!, price: "25", currency: "USD" }),
+    ops.updateCustomCurrency({ code: currency.code!, scale: 0 }),
+  ]);
+
+  expect(update.previous?.price).toMatchObject({ decimal: "12.34", amountMinor: 1234, scale: 2 });
+});
+
 describe("agent writes", () => {
   it("creates from agent fields and edits an exact opaque id, preserving omitted fields", async () => {
     const { data, ops, save } = setup();

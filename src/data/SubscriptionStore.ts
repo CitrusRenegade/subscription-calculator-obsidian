@@ -767,17 +767,15 @@ export class SubscriptionStore {
         throw new StoreCommandError("NOT_FOUND", "Subscription not found.", "id");
       }
       const candidate = buildSetCandidate(item, this.data, this.currencyRegistry, changes);
-      // A record whose stored currency no longer resolves fails like list/get do:
-      // the result could not describe its price exactly, so nothing mutates.
-      const currency = candidate?.currency ?? this.currencyRegistry.get(item.price.currencyCode);
+      const previousCurrency = this.currencyRegistry.get(item.price.currencyCode);
+      const currency = candidate?.currency ?? previousCurrency;
       if (!currency) {
         throw new StoreCommandError("VALIDATION_FAILED", "Unknown currency.", "currency");
       }
       // Rollback only needs the snapshot when data can actually change; a semantic
       // no-op (or a runtime-only intent consumption) skips the O(dataset) clone.
       if (candidate || (changes.status !== undefined && item.status !== changes.status)) beginMutation();
-      const previousItem = detachItem(item);
-      const previousStatusPending = this.statusIntents.has(id);
+      const previous = this.snapshotBeforeEdit(item, previousCurrency);
 
       let persistedChanged = false;
       let runtimeChanged = false;
@@ -849,8 +847,7 @@ export class SubscriptionStore {
         iconTargetId: urlChanged ? id : null,
         captureResult: () => ({
           ...this.snapshotCommandResult(item, currency, persistedChanged || runtimeChanged, false),
-          previousItem,
-          previousStatusPending,
+          previous,
         }),
       };
     }, () => reinstate?.());
@@ -916,10 +913,12 @@ export class SubscriptionStore {
     const item = this.findItem(id);
     if (!item) throw new StoreCommandError("NOT_FOUND", "Subscription not found.", "id");
     const candidate = buildSetCandidate(item, this.data, this.currencyRegistry, changes);
-    const currency = candidate?.currency ?? this.currencyRegistry.get(item.price.currencyCode);
+    const previousCurrency = this.currencyRegistry.get(item.price.currencyCode);
+    const currency = candidate?.currency ?? previousCurrency;
     if (!currency) {
       throw new StoreCommandError("VALIDATION_FAILED", "Unknown currency.", "currency");
     }
+    const previous = this.snapshotBeforeEdit(item, previousCurrency);
     const previewItem: SubscriptionItem = {
       ...item,
       price: { ...item.price },
@@ -961,8 +960,20 @@ export class SubscriptionStore {
       statusPending: pending,
       changed: persistedChanged || runtimeChanged,
       dryRun: true,
-      previousItem: detachItem(item),
-      previousStatusPending: this.statusIntents.has(id),
+      previous,
+    };
+  }
+
+  private snapshotBeforeEdit(
+    item: SubscriptionItem,
+    currency: CurrencyMeta | null
+  ): SubscriptionCommandResult["previous"] {
+    // A currency change can repair an unresolved old price whose scale is unavailable.
+    if (!currency) return undefined;
+    return {
+      item: detachItem(item),
+      currencyScale: currency.scale,
+      statusPending: this.statusIntents.has(item.id),
     };
   }
 

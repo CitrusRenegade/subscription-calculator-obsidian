@@ -291,13 +291,9 @@ export function createAgentOperations(
 
   /** The record before an edit, with the status fields it had at that point. */
   function previousDto(result: SubscriptionCommandResult): SubscriptionDto | null {
-    const previous = result.previousItem;
-    if (!previous) return null;
-    const scale = previous.price.currencyCode === result.item.price.currencyCode
-      ? result.currencyScale
-      : registry.get(previous.price.currencyCode)?.scale ?? result.currencyScale;
-    const pending = result.previousStatusPending === true;
-    return subscriptionDto(previous, scale, previous.id, pending ? "disabled" : previous.status, pending);
+    if (!result.previous) return null;
+    const { item, currencyScale, statusPending } = result.previous;
+    return subscriptionDto(item, currencyScale, item.id, statusPending ? "disabled" : item.status, statusPending);
   }
 
   function currencyDto(currency: CurrencyMeta, defaultCode: string, usedBy: number): CurrencyDto {

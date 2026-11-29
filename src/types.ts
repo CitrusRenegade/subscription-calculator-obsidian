@@ -154,10 +154,12 @@ export interface SubscriptionCommandResult {
   /** Persisted or observable runtime intent change; false for semantic no-ops. */
   changed: boolean;
   dryRun: boolean;
-  /** Detached record before an edit; set by `set` commands and their previews. */
-  previousItem?: SubscriptionItem;
-  /** Whether a GUI undo window was pending for the record before the edit. */
-  previousStatusPending?: boolean;
+  /** Detached state before an edit, captured while the command owns the write queue. */
+  previous?: {
+    item: SubscriptionItem;
+    currencyScale: number;
+    statusPending: boolean;
+  };
 }
 
 /** Result of a strict custom-currency create or update. */

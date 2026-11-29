@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 import { spawn } from "node:child_process";
 import { createServer, request, type IncomingHttpHeaders, type Server } from "node:http";
 import { mkdtempSync } from "node:fs";
@@ -39,13 +40,18 @@ function listen(server: Server): Promise<number> {
 
 /** Async on purpose: the server under test runs in this process and must keep serving. */
 function runScenario(args: string[]): Promise<{ status: number | null; output: string }> {
-  return new Promise((resolve) => {
-    const child = spawn("npx", args, { stdio: ["ignore", "pipe", "pipe"] });
+  return new Promise((resolve, reject) => {
+    const npm = process.env.npm_execpath;
+    if (!npm) throw new Error("Start conformance with npm run test:mcp-conformance.");
+    const child = spawn(process.execPath, [
+      npm, "exec", "--yes", `--package=${RUNNER}`, "--", "conformance", ...args,
+    ], { stdio: ["ignore", "pipe", "pipe"] });
     let output = "";
     child.stdout.setEncoding("utf8");
     child.stderr.setEncoding("utf8");
     child.stdout.on("data", (chunk: string) => { output += chunk; });
     child.stderr.on("data", (chunk: string) => { output += chunk; });
+    child.on("error", reject);
     child.on("close", (status) => resolve({ status, output }));
   });
 }
@@ -62,7 +68,7 @@ function authProxy(targetPort: number): Server {
   });
 }
 
-describe.runIf(process.env.MCP_CONFORMANCE)("MCP conformance (official runner)", () => {
+describe.runIf(import.meta.env.MODE === "mcp-conformance")("MCP conformance (official runner)", () => {
   it("passes the protocol scenarios that apply to this server", async () => {
     const f = storeFixture();
     f.data.settings.faviconProvider = "none";
@@ -78,7 +84,7 @@ describe.runIf(process.env.MCP_CONFORMANCE)("MCP conformance (official runner)",
     try {
       const failures: string[] = [];
       for (const scenario of SCENARIOS) {
-        const result = await runScenario(["-y", RUNNER, "server", "--url", `http://localhost:${proxyPort}/mcp`,
+        const result = await runScenario(["server", "--url", `http://localhost:${proxyPort}/mcp`,
           "--scenario", scenario, "--expected-failures", BASELINE, "--output-dir", path.join(outputDir, scenario)]);
         process.stdout.write(`\n[${scenario}] exit ${result.status}\n${result.output}`);
         if (result.status !== 0) failures.push(scenario);
