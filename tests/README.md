@@ -88,21 +88,28 @@ Never reset the vault, bulk-delete data or restore a backup as routine cleanup.
 - Still manual: desktop composition, third-party themes, editor-popout variants and mobile.
 - Desktop-only tooling causes documented Node API lint warnings. Electron probes and test instrumentation stay outside the production bundle.
 
+
+## Visual and mobile checks (any OS, `npm run test:visual`)
+
+`tests/native/visual.mjs` attaches over CDP to a running Obsidian (a live test window started with `--remote-debugging-port=9222`, or the headless harness) and checks the plugin's UI against image baselines plus a mobile-emulation smoke. It owns its fixtures, refuses to run over leftovers, and restores the window size, mobile mode, settings and fixtures afterwards. Baselines live in `tests/native/baselines/<platform>-<obsidian version>/`; a missing one is written and reported Blocked, never Passed. Compare with `pixelmatch`, no system tools needed.
+
+`npm run test:visual -- --cdp-endpoint=http://127.0.0.1:9222 --vault=NAME [--only=visual,mobile] [--update-baselines]`
+
 ## Headless Linux harness (`npm run test:headless`)
 
-Runs the plugin in a real Obsidian on a machine without a screen: one throwaway instance per run (own profile, vault copy from `tests/headless/seed-vault`, Xvfb display, CDP port on 127.0.0.1, CLI socket), then the native tests, visual baselines and mobile emulation. `--matrix` repeats it for every build in `tests/headless/obsidian-versions.txt`; `--only=`, `--update-baselines`, `--keep` and `--hold` (leave the instance running to poke at over CDP) are in the header of `tests/headless/run.mjs`. Results and evidence land in `.headless-artifacts/<run>/`. Exit 0 Passed, 1 Failed, 2 Blocked. The run checks its requirements first and says what is missing.
+Runs the plugin in a real Obsidian on a machine without a screen: one throwaway instance per run (own profile, vault copy from `tests/headless/seed-vault`, Xvfb display, CDP port on 127.0.0.1, CLI socket), then the shared visual/mobile checks and the native tests against it. `--matrix` repeats it for every build in `tests/headless/obsidian-versions.txt`; `--only=`, `--update-baselines`, `--keep` and `--hold` (leave the instance running to poke at over CDP) are in the header of `tests/headless/run.mjs`. Results and evidence land in `.headless-artifacts/<run>/`. Exit 0 Passed, 1 Failed, 2 Blocked. The run checks its requirements first and says what is missing.
 
 ### Requirements
 
-- Linux with `Xvfb`, `openbox` (a window manager, so Electron gets real focus) and ImageMagick `compare`; the usual Electron libraries (GTK 3, NSS, ALSA, GBM) and Noto fonts incl. color emoji.
+- Linux with `Xvfb` and `openbox` (a window manager, so Electron gets real focus); the usual Electron libraries (GTK 3, NSS, ALSA, GBM) and Noto fonts incl. color emoji.
 - Each Obsidian version from `obsidian-versions.txt` extracted to `$OBSIDIAN_HOME/versions/<version>/app` (default `/opt/obsidian-dev`), with `chrome-sandbox` owned by root and mode 4755.
 - When run as root: an unprivileged user (`obsidian-test`, or `OBSIDIAN_TEST_USER`) that Obsidian, Xvfb and openbox drop to; it must be able to enter `$OBSIDIAN_HOME`. Run as a normal user and they simply run as you.
 - `npm ci` done.
 
 ### Setting it up quickly
 
-- On Debian/Ubuntu one `apt-get install xvfb openbox imagemagick fonts-noto-core fonts-noto-color-emoji libgtk-3-0t64 libnss3 libasound2t64 libgbm1` covers the packages (drop `t64` before Ubuntu 24.04).
+- On Debian/Ubuntu one `apt-get install xvfb openbox fonts-noto-core fonts-noto-color-emoji libgtk-3-0t64 libnss3 libasound2t64 libgbm1` covers the packages (drop `t64` before Ubuntu 24.04).
 - Obsidian: download `Obsidian-<version>.AppImage` from the obsidianmd/obsidian-releases GitHub release and run it with `--appimage-extract`; no FUSE needed. The release asset's SHA-256 is in `gh api repos/obsidianmd/obsidian-releases/releases/tags/v<version>`. Then `chmod 4755` its `chrome-sandbox`.
 - Ubuntu 24.04 blocks the unprivileged user namespaces Chromium would otherwise use, which is why the SUID helper matters. Obsidian itself starts its renderer unsandboxed (plugins need Node), so the separate user is the real boundary when you are root.
 - Public Linux builds sometimes skip versions (no 1.13.0–1.13.3); test the oldest one at or above `minAppVersion`.
-- Visual baselines in `tests/headless/baselines/<version>/` are only valid for the machine that made them (fonts, scale). On a new machine, run with `--update-baselines`, look at the images, commit them.
+- Visual baselines are only valid for the machine that made them (fonts, scale). On a new machine, run with `--update-baselines`, look at the images, commit them.

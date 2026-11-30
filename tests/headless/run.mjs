@@ -51,7 +51,7 @@ const freePort = () => new Promise(ok => { const s = createServer(); s.listen(0,
 function preflight() {
   const problems = [];
   const have = cmd => spawnSync('sh', ['-c', `command -v ${cmd}`], { stdio: 'ignore' }).status === 0;
-  for (const cmd of ['Xvfb', 'openbox', ...(only.has('visual') ? ['compare'] : [])]) if (!have(cmd)) problems.push(`${cmd} is not installed`);
+  for (const cmd of ['Xvfb', 'openbox']) if (!have(cmd)) problems.push(`${cmd} is not installed`);
   if (!existsSync(obsidianBin)) problems.push(`Obsidian not found at ${obsidianBin}`);
   else {
     const sandbox = join(dirname(obsidianBin), 'chrome-sandbox');
@@ -188,115 +188,47 @@ async function launch() {
   return { ...env, CDP_ENDPOINT: `http://127.0.0.1:${port}` };
 }
 
-function runNative(env) {
+async function runNative(env) {
   // The smoke runner attaches over CDP itself; window placement is a Windows helper, and
   // the harness already sized and focused the window, so placement is skipped here.
   const reportDir = join(artifacts, 'native');
-  let code = 0;
-  try {
-    execFileSync('node', [join(repo, 'tests/native/run-native-smoke.mjs'), `--vault-name=${vaultName}`, `--vault-path=${vaultPath}`,
-      `--cdp-endpoint=${env.CDP_ENDPOINT}`, '--skip-place', `--report-dir=${reportDir}`],
-    { env: { ...env, PATH: `${join(base, 'bin')}:${process.env.PATH}`, TMPDIR: childTmp, SMOKE_NATIVE_READ_LOG: join(artifacts, 'native-readlog.jsonl') }, stdio: 'inherit', timeout: 900000 });
-  } catch (e) { code = e.status ?? 1; }
+  const { status: exitStatus } = await runChild([join(repo, 'tests/native/run-native-smoke.mjs'), `--vault-name=${vaultName}`, `--vault-path=${vaultPath}`,
+      `--cdp-endpoint=${env.CDP_ENDPOINT}`, '--skip-place', `--report-dir=${reportDir}`], 900000, { ...env, PATH: `${join(base, 'bin')}:${process.env.PATH}`, TMPDIR: childTmp, SMOKE_NATIVE_READ_LOG: join(artifacts, 'native-readlog.jsonl') }, true);
+  const code = exitStatus ?? 1;
   const status = { 0: 'Passed', 1: 'Failed', 2: 'Blocked' }[code] ?? 'Failed';
   record('native smoke (tests/native)', status, `exit ${code}, report in native/`);
 }
 
-const dayKey = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+// Runs a child process without blocking the event loop; resolves to { status, stdout, stderr }.
+function runChild(args, timeout, env = process.env, inherit = false) {
+  return new Promise(resolveChild => {
+    const child = spawn(process.execPath, args, { env, stdio: inherit ? 'inherit' : 'pipe' });
+    let stdout = '', stderr = '';
+    child.stdout?.on('data', d => { stdout += d; });
+    child.stderr?.on('data', d => { stderr += d; });
+    const timer = setTimeout(() => child.kill('SIGKILL'), timeout);
+    child.on('close', status => { clearTimeout(timer); resolveChild({ status, stdout, stderr }); });
+  });
+}
 
-// Deterministic fixtures: emoji icons (no network), a 30-day custom period started
-// 10 days ago (always "20 days" left), fixed prices, so the view renders the same on any date.
-async function seedSubscriptions(prefix) {
-  const start = dayKey(new Date(Date.now() - 10 * 864e5));
-  await page.evaluate(async ({ id, prefix, start }) => {
-    const store = window.app.plugins.plugins[id].store;
-    const rows = [
-      { name: `${prefix} Music streaming`, priceText: '9.99', emoji: '🎵' },
-      { name: `${prefix} Cloud storage with a deliberately long service name`, priceText: '2.49', emoji: '☁️' },
-      { name: `${prefix} Video`, priceText: '15.49', emoji: '🎬' },
-    ];
-    for (const row of rows) {
-      await store.addSubscription({ name: row.name, priceText: row.priceText, currencyCode: 'USD', billingPeriod: 'custom',
-        customBillingPeriodDays: 30, startDate: start, icon: { mode: 'emoji', emoji: row.emoji } });
+// Visual baselines and mobile emulation live in tests/native/visual.mjs and run against any
+// Obsidian over CDP (a live window elsewhere, this isolated instance here).
+function runVisualSuite(env) {
+  const steps = ['visual', 'mobile'].filter(s => only.has(s));
+  if (!steps.length) return;
+  // Earlier steps leave transient Notices; they would land in the screenshots.
+  return page.evaluate(() => document.querySelectorAll('.notice').forEach(n => n.remove())).then(async () => {
+    // Async on purpose: a blocked event loop stops reading this process's own CDP socket, and
+    // Chromium then stalls the page while it waits to deliver events (seen as missed metadata).
+    const out = await runChild([join(repo, 'tests/native/visual.mjs'), `--cdp-endpoint=${env.CDP_ENDPOINT}`, `--vault=${vaultName}`,
+      `--only=${steps.join(',')}`, `--report-dir=${join(artifacts, 'visual')}`, ...(flag('update-baselines') ? ['--update-baselines'] : [])], 300000);
+    process.stdout.write(out.stdout ?? '');
+    for (const line of (out.stdout ?? '').split('\n')) {
+      const m = line.match(/^(Passed|Failed|Blocked): (.*?)(?: — (.*))?$/);
+      if (m) results.push({ name: m[2], status: m[1], detail: m[3] ?? '' });
     }
-  }, { id: pluginId, prefix, start });
-}
-
-async function openView() {
-  await page.evaluate(async id => {
-    window.app.commands.executeCommandById(`${id}:open-subscriptions`);
-    for (let i = 0; i < 50 && !window.app.workspace.getLeavesOfType('subscription-calculator-view')[0]; i++) await new Promise(r => setTimeout(r, 100));
-    // On mobile the sidebar is a drawer whose active tab may be another view: reveal ours.
-    const leaf = window.app.workspace.getLeavesOfType('subscription-calculator-view')[0];
-    if (leaf) await window.app.workspace.revealLeaf(leaf);
-  }, pluginId);
-  const view = page.locator('.subscription-calculator-view:visible').first();
-  await view.waitFor({ timeout: 10000 });
-  return view;
-}
-
-async function compareShot(name, locator) {
-  const actual = join(artifacts, `${name}.png`);
-  // Baselines are per Obsidian version: different builds render differently.
-  mkdirSync(join(here, 'baselines', obsidianVersion), { recursive: true });
-  const baseline = join(here, 'baselines', obsidianVersion, `${name}.png`);
-  await locator.screenshot({ path: actual, animations: 'disabled' });
-  if (flag('update-baselines') || !existsSync(baseline)) {
-    copyFileSync(actual, baseline);
-    return record(`visual ${name}`, 'Blocked', 'baseline written; review it and rerun');
-  }
-  try {
-    execFileSync('compare', ['-metric', 'AE', '-fuzz', '2%', actual, baseline, join(artifacts, `${name}.diff.png`)], { stdio: 'pipe' });
-    record(`visual ${name}`, 'Passed');
-  } catch (e) {
-    const pixels = String(e.stderr).trim();
-    record(`visual ${name}`, 'Failed', `${pixels} differing pixels (or size changed); see ${name}.diff.png`);
-  }
-}
-
-const setWindow = (width, height) => page.evaluate(({ width, height }) =>
-  window.require('electron').remote.getCurrentWindow().setBounds({ x: 0, y: 0, width, height }), { width, height });
-
-async function runVisual() {
-  // Earlier steps leave transient Notices (e.g. the native smoke's save-gate messages); clear them so shots compare the view only.
-  await page.evaluate(() => document.querySelectorAll('.notice').forEach(n => n.remove()));
-  await seedSubscriptions('Visual');
-  const view = await openView();
-  for (const [name, width] of [['view-1440', 1440], ['view-420', 420]]) {
-    await setWindow(width, 900);
-    await delay(600);
-    await compareShot(name, view);
-  }
-  await setWindow(1440, 900);
-}
-
-async function runMobile() {
-  const errorsBefore = consoleLines.filter(l => /\[(error|pageerror)\]/.test(l)).length;
-  await setWindow(400, 860);
-  await page.evaluate(() => window.app.emulateMobile(true));
-  await page.waitForFunction(id => document.body.classList.contains('is-mobile') && window.app?.workspace?.layoutReady && !!window.app.plugins.plugins[id], pluginId, { timeout: 30000 });
-  const missing = await page.evaluate(id => ['open-subscriptions', 'add-subscription'].map(c => `${id}:${c}`).filter(c => !window.app.commands.commands[c]), pluginId);
-  await seedSubscriptions('Mobile');
-  const view = await openView();
-  const cards = await view.locator('.subscription-calculator-card').count();
-  // The Add dialog must open on mobile and close without writing anything.
-  const before = readFileSync(join(vaultPath, '.obsidian', 'plugins', pluginId, 'data.json'), 'utf8');
-  await page.evaluate(id => window.app.commands.executeCommandById(`${id}:add-subscription`), pluginId);
-  const modal = page.locator('.modal .subscription-calculator-modal');
-  const opened = await modal.waitFor({ timeout: 5000 }).then(() => true, () => false);
-  await page.screenshot({ path: join(artifacts, 'mobile.png') });
-  if (opened) { await page.keyboard.press('Escape'); await modal.waitFor({ state: 'detached', timeout: 5000 }).catch(() => {}); }
-  await delay(500);
-  const after = readFileSync(join(vaultPath, '.obsidian', 'plugins', pluginId, 'data.json'), 'utf8');
-  const errors = consoleLines.filter(l => /\[(error|pageerror)\]/.test(l)).length - errorsBefore;
-  const problems = [];
-  if (missing.length) problems.push(`commands missing: ${missing.join(', ')}`);
-  if (cards < 3) problems.push(`view shows ${cards} cards, expected at least 3`);
-  if (!opened) problems.push('Add dialog did not open');
-  if (before !== after) problems.push('closing the Add dialog changed data.json');
-  if (errors) problems.push(`${errors} console error(s)`);
-  record('mobile emulation: view, Add dialog and commands work, no errors', problems.length ? 'Failed' : 'Passed', problems.join('; ') || `${cards} cards rendered on mobile`);
-  await page.evaluate(() => window.app.emulateMobile(false));
+    if (out.status !== 0 && !results.some(r => r.status !== 'Passed')) record('visual suite', 'Failed', `exit ${out.status}: ${(out.stderr ?? '').slice(0, 300)}`);
+  });
 }
 
 async function collectArtifacts() {
@@ -330,9 +262,9 @@ try {
   staleBuildGuard();
   provision();
   const env = await launch();
-  if (only.has('native')) runNative(env);
-  if (only.has('visual')) await runVisual();
-  if (only.has('mobile')) await runMobile();
+  // Light, self-cleaning checks first, then the long native suite.
+  await runVisualSuite(env);
+  if (only.has('native')) await runNative(env);
 } catch (e) {
   record('harness', e.blocked ? 'Blocked' : 'Failed', e.message);
   writeFileSync(join(artifacts, 'harness-error.txt'), String(e.stack));
