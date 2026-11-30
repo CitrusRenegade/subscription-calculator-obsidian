@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { appendFile, readFile, stat } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import path from "node:path";
+import os from "node:os";
 import { spawnSync } from "node:child_process";
 import { bounded, DEFAULT_EVAL_TIMEOUT_MS } from "./limits.mjs";
 
@@ -84,7 +85,7 @@ export function vaultDataJsonPath(config) {
 // log lives outside the repository and records nothing when reads stay valid.
 const readFailureLogPath =
   process.env.SMOKE_NATIVE_READ_LOG ??
-  path.join(process.env.TEMP ?? process.env.TMP ?? ".", "subcalc-43-readlog.jsonl");
+  path.join(os.tmpdir(), "subcalc-43-readlog.jsonl");
 let readFailureSequence = 0;
 
 async function logReadFailure(config, label, raw, hash, error) {
