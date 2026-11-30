@@ -9,6 +9,7 @@
 // editable while only the tracked buttons freeze; both terminal outcomes
 // (refreshed / offline failure) pass as long as that freeze-and-release
 // contract holds, and a dirty Cancel-discard afterwards writes nothing.
+import { bounded, DEFAULT_EVAL_TIMEOUT_MS } from "../lib/limits.mjs";
 import { readVaultData, waitForDataQuiet, waitForVaultData } from "../lib/probes.mjs";
 import { SAVE_GATE_FAIL_MESSAGE } from "../lib/inject.mjs";
 
@@ -166,24 +167,51 @@ export const scenario = {
     const statusEl = modal.locator('.subscription-calculator-icon-refresh [role="status"]');
     await gate.setMode("hold");
     await s.do("refresh starts: the draft stays editable while tracked buttons freeze", async () => {
+      // "Refreshing…" is set synchronously right after the busy targets freeze, before
+      // the first await. A MutationObserver armed before the click snapshots every
+      // control in that same task, so a refresh that fails in tens of milliseconds
+      // (e.g. no icon for the fixture on a fast network, no save for the gate to hold)
+      // is still sampled while it runs. Sequential locator probes raced that settle.
+      await bounded(modal.evaluate((root) => {
+        const status = root.querySelector('.subscription-calculator-icon-refresh [role="status"]');
+        const button = (label) => Array.from(root.querySelectorAll("button")).find((el) => el.textContent.trim() === label || el.getAttribute("aria-label") === label);
+        const snap = () => ({
+          dialogOpen: root.isConnected,
+          name: root.querySelector('input[aria-label="Name"]')?.disabled ?? null,
+          url: root.querySelector('input[aria-label="Service URL"]')?.disabled ?? null,
+          icon: root.querySelector('select[aria-label="Icon"]')?.disabled ?? null,
+          save: button("Save")?.disabled ?? null,
+          refresh: button("Refresh icon")?.disabled ?? null,
+        });
+        window.__subcalcRefreshBusy = null;
+        const observer = new MutationObserver(() => {
+          if (status?.textContent.trim() === "Refreshing…" && !window.__subcalcRefreshBusy) {
+            window.__subcalcRefreshBusy = snap();
+            observer.disconnect();
+          }
+        });
+        if (status) observer.observe(status, { childList: true, characterData: true, subtree: true });
+        return !!status;
+      }), DEFAULT_EVAL_TIMEOUT_MS, "arm refresh busy snapshot");
       await modal.getByRole("button", { name: "Refresh icon", exact: true }).click();
-      // "Refreshing…" is set synchronously before the first await, so a visible
-      // status means the refresh is actually running; a fast offline failure can
-      // settle before it is sampled, and then only the settled contract applies.
       await statusEl.waitFor({ state: "visible", timeout: 8000 }).catch(() => null);
+      const busy = await bounded(page.evaluate(() => {
+        const value = window.__subcalcRefreshBusy;
+        delete window.__subcalcRefreshBusy;
+        return value;
+      }), DEFAULT_EVAL_TIMEOUT_MS, "read refresh busy snapshot");
       const text = ((await statusEl.textContent().catch(() => "")) ?? "").trim();
-      if (text !== "Refreshing…") {
-        s.expect(TERMINAL_STATUS.test(text), `refresh produced no status at all (status: "${text}")`);
-        return `refresh settled before its busy state could be sampled (status: "${text}")`;
-      }
-      s.expect(await modal.isVisible(), "the refresh must keep the dialog open");
-      s.expect(!(await modal.locator('input[aria-label="Name"]').isDisabled()), "Name must stay editable during the icon refresh");
-      s.expect(!(await modal.locator('input[aria-label="Service URL"]').isDisabled()), "Service URL must stay editable during the icon refresh");
-      s.expect(!(await modal.locator('select[aria-label="Icon"]').isDisabled()), "Icon mode must stay editable during the icon refresh");
-      s.expect(await modal.getByRole("button", { name: "Save", exact: true }).isDisabled(), "Save must freeze while the refresh runs");
-      s.expect(await modal.getByRole("button", { name: "Refresh icon", exact: true }).isDisabled(), "Refresh icon must freeze while the refresh runs");
-      await ctx.screenshot("s7-icon-refresh-busy");
-      return "busy state observed with an editable draft";
+      s.expect(busy !== null, `the refresh never entered its busy state (status: "${text}")`);
+      s.expect(busy.dialogOpen, "the refresh must keep the dialog open");
+      s.expect(busy.name === false, "Name must stay editable during the icon refresh");
+      s.expect(busy.url === false, "Service URL must stay editable during the icon refresh");
+      s.expect(busy.icon === false, "Icon mode must stay editable during the icon refresh");
+      s.expect(busy.save === true, "Save must freeze while the refresh runs");
+      s.expect(busy.refresh === true, "Refresh icon must freeze while the refresh runs");
+      if (text === "Refreshing…") await ctx.screenshot("s7-icon-refresh-busy");
+      return text === "Refreshing…"
+        ? "busy state observed with an editable draft"
+        : `busy state captured at entry with an editable draft; refresh already settled (status: "${text}")`;
     });
     await s.do("refresh settles into a terminal status; a held icon commit is released", async () => {
       // The refreshed icon's commit save is held by the gate: release it as soon
