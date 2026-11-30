@@ -1,0 +1,4 @@
+# Obsidian builds the harness runs, newest first: the first is the default, --matrix runs all.
+# Keep the oldest public Linux build satisfying manifest.json minAppVersion (1.13.0 has none; 1.13.4 is the first).
+1.15.1
+1.13.4
