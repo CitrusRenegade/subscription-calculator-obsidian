@@ -66,9 +66,9 @@ from UI code.
 
 ## Agent interface (MCP)
 
-`src/agent/operations.ts` maps agent inputs to store commands and builds public DTOs; it knows nothing of MCP. `src/mcp/tools.ts` and `src/mcp/httpServer.ts` are reached only through the dynamic import in `McpServerController` under `Platform.isDesktop`; never import them statically, or `npm run check` (`lint:lazy-mcp`) fails. Strict candidates belong in `src/data/subscriptionCommands.ts` and `src/data/currencyCommands.ts`; `SubscriptionStore` owns queued writes, rollback, status intents and dry-run. Local root `DECISIONS.md`, section Agent interface (MCP), records the purpose, rationale and durable interface choices.
+`src/agent/operations.ts` maps agent inputs to store commands and builds public DTOs; it knows nothing of MCP. `src/mcp/tools.ts` and `src/mcp/httpServer.ts` are reached only through the dynamic import in `McpServerController` under `Platform.isDesktop`; never import them statically, or `npm run check` (`lint:lazy-mcp`) fails. Strict candidates belong in `src/data/subscriptionCommands.ts` and `src/data/currencyCommands.ts`; `SubscriptionStore` owns queued writes, rollback, status intents and dry-run. Root `DECISIONS.md`, section Agent interface (MCP), records the purpose, rationale and durable interface choices.
 
-Keep consequential code or architecture choices and their evidenced reasons in local root `DECISIONS.md`. Prefer durable intent and behavior over inventories of current flags, fields or error codes. Do not record work progress, file moves or check results there.
+Keep consequential code or architecture choices and their evidenced reasons in root `DECISIONS.md`. Prefer durable intent and behavior over inventories of current flags, fields or error codes. Do not record work progress, file moves or check results there.
 
 ## `src/data/migrations.ts`
 
